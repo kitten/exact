@@ -555,3 +555,31 @@ fn bind_group_and_vertex_slots_past_the_executors_are_refused_by_name() {
         }
     }
 }
+
+#[test]
+fn subgroup_registration_requires_a_grant() {
+    use exact_gpu_manifest::{MetalMathMode, decode_metal_manifest, encode_metal_manifest};
+    let source = "@group(0) @binding(0) var<storage,read_write> data:array<u32>;
+        fn total(x:u32)->u32 {return subgroupAdd(x);}
+        @compute @workgroup_size(32) fn reduce(@builtin(local_invocation_index) i:u32){data[i]=total(i);}";
+    let variant =
+        exact_gpu_bake::bake_metal(source, &[], exact_gpu_metal::target(), MetalMathMode::Safe)
+            .unwrap();
+    let bytes = encode_metal_manifest(&[variant]).unwrap();
+    let variants = decode_metal_manifest(&bytes).unwrap();
+    let mut tampered = variants.clone();
+    tampered[0].requires_compute_subgroups = false;
+    assert!(encode_metal_manifest(&tampered).is_err());
+    let mut portable = MetalDevice::new(Capabilities::default()).unwrap();
+    let error = portable.register_shaders(variants.clone()).unwrap_err();
+    assert!(error.contains("ComputeSubgroups"), "{error}");
+    if MetalDevice::supported_capabilities()
+        .unwrap()
+        .contains(Capabilities::COMPUTE_SUBGROUPS)
+    {
+        MetalDevice::new(Capabilities::COMPUTE_SUBGROUPS)
+            .unwrap()
+            .register_shaders(variants)
+            .unwrap();
+    }
+}

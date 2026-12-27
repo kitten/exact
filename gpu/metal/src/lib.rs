@@ -387,6 +387,13 @@ impl MetalDevice {
             let mut reflections = BTreeMap::new();
             for v in &variants {
                 v.verify(target(), BUFFER_LIMIT, TEXTURE_LIMIT, SAMPLER_LIMIT)?;
+                if v.requires_compute_subgroups
+                    && !self
+                        .capabilities()
+                        .contains(Capabilities::COMPUTE_SUBGROUPS)
+                {
+                    return Err("Metal shader requires ComputeSubgroups; request it or select a portable shader".into());
+                }
                 if v.stages.iter().any(|s| s.sizes_buffer_fields.len() > 1024) {
                     return Err("Metal stage sizes exceed inline bytes limit".into());
                 }

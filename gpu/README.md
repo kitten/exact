@@ -166,3 +166,7 @@ and matching scalar types. Compute subgroup operations require a grant of
 `Capabilities::COMPUTE_SUBGROUPS`. Select a portable variant when unavailable.
 The grant covers basic, vote, arithmetic, ballot, shuffle and relative shuffle
 operations and makes no promise about the number of lanes.
+
+Rebake Metal shaders that use compute subgroups before deploying the grant
+check. The bake records the requirement in the sealed manifest. Older
+manifests lack that information and decode as portable shaders.

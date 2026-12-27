@@ -37,12 +37,7 @@ pub fn bake_metal(
     target: MetalTarget,
     math_mode: MetalMathMode,
 ) -> Result<BakedMetalVariant, String> {
-    compile_translation(
-        translate_metal(wgsl, vertex_layouts)?,
-        vertex_layouts,
-        target,
-        math_mode,
-    )
+    bake_metal_parsed(&Shader::parse(wgsl)?, vertex_layouts, target, math_mode)
 }
 
 pub(crate) fn bake_metal_parsed(
@@ -52,30 +47,43 @@ pub(crate) fn bake_metal_parsed(
     math_mode: MetalMathMode,
 ) -> Result<BakedMetalVariant, String> {
     let (sources, stages) = translate(shader, vertex_layouts)?;
-    let translation = MetalTranslation {
-        sources,
-        reflection: shader.reflection.clone(),
-        stages,
-    };
-    compile_translation(translation, vertex_layouts, target, math_mode)
-}
-
-fn compile_translation(
-    translation: MetalTranslation,
-    vertex_layouts: &[VertexLayout],
-    target: MetalTarget,
-    math_mode: MetalMathMode,
-) -> Result<BakedMetalVariant, String> {
-    let (abi, libraries) = compiler::compile(&translation.sources, target, math_mode)?;
-    let variant = BakedMetalVariant::new(
+    let (abi, libraries) = compiler::compile(&sources, target, math_mode)?;
+    let variant = BakedMetalVariant::with_requirements(
         vertex_layouts.to_vec(),
         abi,
-        translation.reflection,
-        translation.stages,
+        shader.reflection.clone(),
+        stages,
         libraries,
+        requires_compute_subgroups(&shader.module),
     );
     variant.verify(target, BUFFER_LIMIT, TEXTURE_LIMIT, SAMPLER_LIMIT)?;
     Ok(variant)
+}
+
+// The original module has already validated with all capabilities.
+// Restrict the probe to reachable compute code so a fragment shader or
+// unused helper cannot require a compute grant.
+fn requires_compute_subgroups(module: &naga::Module) -> bool {
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+    if !module
+        .entry_points
+        .iter()
+        .any(|ep| ep.stage == naga::ShaderStage::Compute)
+    {
+        return false;
+    }
+    let mut compute = module.clone();
+    compute
+        .entry_points
+        .retain(|ep| ep.stage == naga::ShaderStage::Compute);
+    naga::compact::compact(&mut compute, naga::compact::KeepUnused::No);
+    let caps = Capabilities::all()
+        - (Capabilities::SUBGROUP
+            | Capabilities::SUBGROUP_BARRIER
+            | Capabilities::SUBGROUP_VERTEX_STAGE);
+    Validator::new(ValidationFlags::all(), caps)
+        .validate(&compute)
+        .is_err()
 }
 
 /// Translates each entry the library holds on its own, as the reference executor's
@@ -383,4 +391,17 @@ fn first_scratch_argument_and_changed_writer_syntax() {
         "kernel void f(\n  uint i\n) {\n    threadgroup T a;\n}"
     );
     assert!(static_scratch(source.into(), 2).is_err());
+}
+
+#[test]
+fn subgroup_requirements_follow_reachable_compute_code() {
+    let needs = |source| requires_compute_subgroups(&Shader::parse(source).unwrap().module);
+    assert!(!needs(
+        "fn unused(x:u32)->u32{return subgroupAdd(x);}
+        @compute @workgroup_size(1) fn plain(){}"
+    ));
+    assert!(needs(
+        "@group(0) @binding(0) var<storage,read_write> data:u32;
+        @compute @workgroup_size(1) fn lanes(@builtin(subgroup_size) n:u32){data=n;}"
+    ));
 }

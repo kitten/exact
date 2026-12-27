@@ -79,6 +79,7 @@ pub struct MetalStageSlots {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BakedMetalVariant {
+    pub requires_compute_subgroups: bool,
     pub key: ShaderKey,
     pub vertex_layouts_hash: [u8; 32],
     /// The layouts the digest names. They decide which vertex entries the record holds.

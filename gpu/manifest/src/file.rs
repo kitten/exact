@@ -322,12 +322,17 @@ pub(super) fn shader_digest(
     sha256(&w.bytes)
 }
 
+// An impossible library count tags subgroup records. Existing portable
+// manifests keep their encoding and old readers reject the new requirement.
+const COMPUTE_SUBGROUPS: u64 = u64::MAX;
+
 macro_rules! entry_fields {
     ($($field:ident),+) => {
         impl BakedMetalVariant {
             fn put_metadata(&self, w: &mut Writer) {
-                let Self { manifest_sha256: _, libraries: _, $($field),+ } = self;
+                let Self { manifest_sha256: _, libraries: _, requires_compute_subgroups, $($field),+ } = self;
                 $($field.put(w);)+
+                if *requires_compute_subgroups { COMPUTE_SUBGROUPS.put(w); }
             }
         }
         impl Field for BakedMetalVariant {
@@ -346,6 +351,10 @@ macro_rules! entry_fields {
                 Ok(Self {
                     manifest_sha256: Field::get(r)?,
                     $($field: Field::get(r)?,)+
+                    requires_compute_subgroups: if r.0.starts_with(&COMPUTE_SUBGROUPS.to_le_bytes()) {
+                        r.take(8)?;
+                        true
+                    } else { false },
                     libraries: r.list_of(<u64 as Field>::MIN, |r| Ok(r.blob()?.to_vec()))?,
                 })
             }
@@ -370,7 +379,19 @@ impl BakedMetalVariant {
         stages: Vec<MetalStageSlots>,
         libraries: Vec<Vec<u8>>,
     ) -> Self {
+        Self::with_requirements(vertex_layouts, abi, reflection, stages, libraries, false)
+    }
+
+    pub fn with_requirements(
+        vertex_layouts: Vec<VertexLayout>,
+        abi: MetalAbi,
+        reflection: ShaderReflection,
+        stages: Vec<MetalStageSlots>,
+        libraries: Vec<Vec<u8>>,
+        requires_compute_subgroups: bool,
+    ) -> Self {
         let mut entry = Self {
+            requires_compute_subgroups,
             key: reflection.key,
             vertex_layouts_hash: vertex_layouts_digest(&vertex_layouts),
             vertex_layouts,
