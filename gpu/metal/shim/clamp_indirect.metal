@@ -28,3 +28,32 @@ kernel void exact_clamp_indexed_indirect(
     }
     dst[params.dstIndex] = a;
 }
+
+// Tier 2 argument buffer. The parent encoder supplies the pipeline and
+// all vertex/fragment bindings. Inactive commands are explicit no-ops.
+struct CommandList { command_buffer commands [[id(0)]]; };
+kernel void exact_encode_indexed(
+    device const IndirectArgs* src [[buffer(0)]],
+    device const uint* count [[buffer(1)]],
+    device const uchar* indices [[buffer(2)]],
+    constant CommandList& list [[buffer(3)]],
+    constant uint4& limits [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i >= limits.x) return;
+    render_command cmd(list.commands, i);
+    cmd.reset();
+    if (i >= count[0]) return;
+    IndirectArgs a = src[i];
+    if (!a.indexCount || !a.instanceCount ||
+        ulong(a.firstIndex) + a.indexCount > limits.y) return;
+    auto type = primitive_type(limits.z);
+    if (limits.w == 2)
+        cmd.draw_indexed_primitives(type, a.indexCount,
+            (device const ushort*)indices + a.firstIndex,
+            a.instanceCount, a.baseVertex, a.firstInstance);
+    else
+        cmd.draw_indexed_primitives(type, a.indexCount,
+            (device const uint*)indices + a.firstIndex,
+            a.instanceCount, a.baseVertex, a.firstInstance);
+}

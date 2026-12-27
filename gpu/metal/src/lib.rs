@@ -1269,6 +1269,10 @@ fn probe_capabilities(raw: &ProtocolObject<dyn MTLDevice>) -> Capabilities {
     let mut supported = Capabilities::default();
     for (caps, available) in [
         (
+            Capabilities::MULTI_DRAW_INDIRECT_COUNT,
+            raw.supportsFamily(MTLGPUFamily::Apple9) && !cfg!(target_env = "sim"),
+        ),
+        (
             Capabilities::BASE_INSTANCE | Capabilities::INDIRECT_FIRST_INSTANCE,
             base,
         ),

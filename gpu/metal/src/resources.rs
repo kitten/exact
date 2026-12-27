@@ -342,6 +342,13 @@ impl MetalDevice {
                                 &mut self.count,
                             )
                             .and_then(|mut prepared| {
+                                if self
+                                    .table
+                                    .capabilities
+                                    .contains(Capabilities::MULTI_DRAW_INDIRECT_COUNT)
+                                {
+                                    prepared.descriptor.setSupportIndirectCommandBuffers(true);
+                                }
                                 #[cfg(target_os = "macos")]
                                 {
                                     let vertex = arena(frame, d.vertex_entry)?;

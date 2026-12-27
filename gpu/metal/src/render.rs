@@ -1,5 +1,6 @@
 use super::*;
 pub(super) struct PassContext<'a> {
+    pub lists: &'a [Obj<dyn MTLIndirectCommandBuffer>],
     pub no_depth: Option<&'a ProtocolObject<dyn MTLDepthStencilState>>,
     pub sample: Option<(&'a ProtocolObject<dyn MTLCounterSampleBuffer>, usize, usize)>,
     pub indirect: Option<indirect::PassIndirect<'a>>,
@@ -14,10 +15,12 @@ pub(super) fn render(
     count: &mut MetalCounters,
 ) -> Result<(), String> {
     let PassContext {
+        lists,
         no_depth,
         sample,
         indirect,
     } = ctx;
+    let mut lists = lists.iter();
     let d = ffi::pass_descriptor()?;
     for (index, a) in pass.colors.iter().enumerate() {
         let c = ffi::pass_color(&d, index)?;
@@ -194,7 +197,8 @@ pub(super) fn render(
             Command::Draw(..)
             | Command::DrawIndexed(..)
             | Command::DrawIndirect(..)
-            | Command::DrawIndexedIndirect(..) => {
+            | Command::DrawIndexedIndirect(..)
+            | Command::MultiDrawIndexedIndirectCount(..) => {
                 let (_, p, topology) = pipeline.expect("validated pipeline");
                 #[cfg(target_os = "macos")]
                 if let Some(mesh) = p.mesh {
@@ -256,6 +260,16 @@ pub(super) fn render(
                     pipeline_dirty = false;
                     dirty_groups = 0;
                     dirty_vertices = 0;
+                }
+                if let Command::MultiDrawIndexedIndirectCount(_, _, _, _, max) = c {
+                    ffi::execute_indexed(
+                        &enc,
+                        lists.next().expect("prepared ICB"),
+                        index_buffer.expect("validated index buffer").0,
+                        *max,
+                    );
+                    count.draws(1);
+                    continue;
                 }
                 let clamped = if matches!(c, Command::DrawIndexedIndirect(..)) {
                     let slot = indirect.as_ref().map(|p| {

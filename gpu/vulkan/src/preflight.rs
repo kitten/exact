@@ -170,7 +170,11 @@ impl<'a> Preflight<'a> {
                 }
                 Ok(())
             }
-            Draw(..) | DrawIndexed(..) | DrawIndirect(..) | DrawIndexedIndirect(..) => {
+            Draw(..)
+            | DrawIndexed(..)
+            | DrawIndirect(..)
+            | DrawIndexedIndirect(..)
+            | MultiDrawIndexedIndirectCount(..) => {
                 let result = self.draw(c, &view);
                 #[cfg(test)]
                 tests::compare_with_the_whole_check(self, c, &view, &result);
@@ -558,12 +562,12 @@ impl<'a> Preflight<'a> {
         let (span, instances, indexed) = match c {
             Draw(s, i) => (s, i, false),
             DrawIndexed(s, _, i) => (s, i, true),
-            DrawIndexedIndirect(..)
+            DrawIndexedIndirect(..) | MultiDrawIndexedIndirectCount(..)
                 if !(self.cx.profile.maintenance5 && self.cx.profile.robustness2) =>
             {
                 return Err("Vulkan indexed indirect requires sized robust index fetch (maintenance5 and robustness2); fix: use DrawIndexed".into());
             }
-            DrawIndexedIndirect(..) => {
+            DrawIndexedIndirect(..) | MultiDrawIndexedIndirectCount(..) => {
                 self.index_values()?;
                 return self.slices(pipeline, true);
             }

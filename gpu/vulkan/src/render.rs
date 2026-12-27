@@ -152,6 +152,19 @@ pub(super) fn pass(
                 Access::VERTEX_ATTRIBUTE_READ,
             ),
             Command::SetIndexBuffer(h, ..) => (h, Stage::INDEX_INPUT, Access::INDEX_READ),
+            Command::MultiDrawIndexedIndirectCount(h, _, counter, ..) => {
+                let stage = Stage::DRAW_INDIRECT;
+                let flag = Access::INDIRECT_COMMAND_READ;
+                if buffers.insert((counter.index, stage.as_raw(), flag.as_raw())) {
+                    access.buffer(
+                        counter.index,
+                        r.buffer(counter.index),
+                        Scope(stage, flag),
+                        false,
+                    );
+                }
+                (h, stage, flag)
+            }
             Command::DrawIndirect(h, _) | Command::DrawIndexedIndirect(h, _) => {
                 (h, Stage::DRAW_INDIRECT, Access::INDIRECT_COMMAND_READ)
             }
@@ -386,7 +399,11 @@ impl RenderState {
                 v.min_depth.value(),
                 v.max_depth.value(),
             )),
-            Draw(..) | DrawIndexed(..) | DrawIndirect(..) | DrawIndexedIndirect(..) => {
+            Draw(..)
+            | DrawIndexed(..)
+            | DrawIndirect(..)
+            | DrawIndexedIndirect(..)
+            | MultiDrawIndexedIndirectCount(..) => {
                 let pipeline = self.pipeline.expect("validated pipeline");
                 if pipeline.constant && !self.constant_set {
                     encoder.blend_constants(self.constant);
@@ -425,6 +442,13 @@ impl RenderState {
                         count.draw_indices(u64::from(s.end - s.start));
                         count.draw_instances(u64::from(instances.end - instances.start));
                     }
+                    MultiDrawIndexedIndirectCount(h, o, counter, co, max) => encoder.draw_counted(
+                        r.buffer(h.index),
+                        *o,
+                        r.buffer(counter.index),
+                        *co,
+                        *max,
+                    ),
                     DrawIndirect(h, 16) if pipeline.pages => {
                         encoder.draw_pages(r.buffer(h.index));
                     }

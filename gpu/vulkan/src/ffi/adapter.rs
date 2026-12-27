@@ -282,6 +282,7 @@ impl Adapter {
             .shader_sampled_image_array_dynamic_indexing(self.sampled_indexing)
             .shader_storage_image_extended_formats(self.extended_storage)
             .independent_blend(p.independent_blend)
+            .multi_draw_indirect(p.draw_indirect_count)
             .draw_indirect_first_instance(p.indirect_first_instance)
             .sampler_anisotropy(p.sampler_anisotropy)
             .full_draw_index_uint32(p.full_draw_index)

@@ -360,6 +360,7 @@ pub(super) struct Context {
     fences: [vk::Fence; 3],
     memory: RefCell<Option<MemoryPools>>,
     extensions: Extensions,
+    counted: khr::draw_indirect_count::Device,
     pub(crate) page_mesh: Option<ext::mesh_shader::Device>,
     pub profile: Profile,
     pub sampled_indexing: bool,
@@ -554,6 +555,7 @@ impl Context {
         let extensions = Extensions::load(a.profile, &instance.raw, &raw);
         let wsi = platform.map(|_| swapchain::Wsi::new(&instance, &raw, &a));
         let mut device = Self {
+            counted: khr::draw_indirect_count::Device::new(&instance.raw, &raw),
             page_mesh: mesh.then(|| ext::mesh_shader::Device::new(&instance.raw, &raw)),
             wsi,
             instance,

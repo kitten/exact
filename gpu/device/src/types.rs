@@ -444,7 +444,10 @@ variants!(
     ReadBuffer {buffer:Handle<Buffer>, offset:u64, size:u64, into:ReadbackId}=38,
     CreateTextureViewMip {handle:Handle<TextureView>, texture:Handle<Texture>, base_mip:u32, mip_count:u32}=39,
     CreateAnisotropicSampler(handle:Handle<Sampler>, desc:SamplerDesc, anisotropy:u8)=40,
-    CopyBlocks {source:Handle<Buffer>, target:Handle<Texture>}=41
+    CopyBlocks {source:Handle<Buffer>, target:Handle<Texture>}=41,
+    // Packed 20-byte records, GPU u32 count clamped to max_count.
+    #[native_only = "wasm32"]
+    MultiDrawIndexedIndirectCount(buffer:Handle<Buffer>, offset:u64, count:Handle<Buffer>, count_offset:u64, max_count:u32)=42
 });
 record!(Frame { commands:Vec<Command>, bytes:Vec<u8> });
 macro_rules! copies { ($($t:ty),*) => { $(impl Copy for $t {})* }; }

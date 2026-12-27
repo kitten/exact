@@ -431,6 +431,8 @@ impl<'a> Validator<'a> {
                 | DrawIndexedIndirect(..)
                 | EndRenderPass
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        let in_pass = in_pass || matches!(c, MultiDrawIndexedIndirectCount(..));
         require(
             in_pass == self.pass.is_some(),
             "pass ordering; fix: place pass commands between BeginRenderPass and EndRenderPass",
@@ -608,6 +610,24 @@ impl<'a> Validator<'a> {
                     a.start <= a.end && b.start <= b.end,
                     "draw range reversed; fix: order each span",
                 )?;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            MultiDrawIndexedIndirectCount(h, o, count, co, max) => {
+                self.drawable::<V>(true)?;
+                require(
+                    self.table.capabilities.contains(
+                        Capabilities::INDIRECT_FIRST_INSTANCE
+                            | Capabilities::MULTI_DRAW_INDIRECT_COUNT,
+                    ),
+                    "counted draws require MultiDrawIndirectCount and IndirectFirstInstance; fix: issue individual draws",
+                )?;
+                require(
+                    *max > 0 && o % 4 == 0 && co % 4 == 0,
+                    "invalid counted draw; fix: use positive capacity and four-byte aligned offsets",
+                )?;
+                self.table
+                    .buffer(h, BufferUsage::INDIRECT, *o, 20 * u64::from(*max))?;
+                self.table.buffer(count, BufferUsage::INDIRECT, *co, 4)?;
             }
             DrawIndirect(h, o) | DrawIndexedIndirect(h, o) => {
                 let indexed = matches!(c, DrawIndexedIndirect(..));

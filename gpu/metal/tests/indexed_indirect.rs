@@ -127,7 +127,6 @@ fn count_color(pixels: &[u8], color: [u8; 4]) -> usize {
         .count()
 }
 
-#[cfg(debug_assertions)]
 fn readback_bytes(replies: &[Reply], id: ReadbackId) -> Vec<u8> {
     replies
         .iter()
@@ -994,4 +993,58 @@ fn indexed_indirect_refused_without_capability() {
             if r.reason.contains("IndirectFirstInstance")),
         "expected IndirectFirstInstance refusal without capability, got {replies:?}"
     );
+}
+
+#[test]
+fn counted_indexed_matches_individual_draws() {
+    let caps = Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::MULTI_DRAW_INDIRECT_COUNT;
+    if !MetalDevice::supported_capabilities()
+        .unwrap()
+        .contains(caps)
+    {
+        return;
+    }
+    for format in [IndexFormat::Uint16, IndexFormat::Uint32] {
+        let rec = bake(&[valid_indirect_frame(format)]);
+        let mut device = MetalDevice::new(caps).unwrap();
+        device.register_shaders(rec.metal_variants.clone()).unwrap();
+        let expected = readback_bytes(&replay(&mut device, &rec.frames), 1);
+        assert!(count_color(&expected, [0, 255, 0, 255]) > 100);
+        for count in [0u32, 1, 2, u32::MAX] {
+            let mut frame = rec.frames[0].clone();
+            let buf = Handle::new(3, 1);
+            let start = frame.bytes.len() as u32;
+            // Two separate instances, then an invalid range beyond the index slice.
+            for word in [0, count, 3, 1, 2, 2, 2, 3, 1, 2, 2, 3, 3, 1, u32::MAX, 2, 2] {
+                frame.bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            for cmd in &mut frame.commands {
+                match cmd {
+                    Command::CreateBuffer(h, d) if *h == buf => d.size = 68,
+                    Command::WriteBuffer { buffer, bytes, .. } if *buffer == buf => {
+                        *bytes = ByteRange {
+                            offset: start,
+                            length: 68,
+                        }
+                    }
+                    Command::DrawIndexedIndirect(..) => {
+                        *cmd = Command::MultiDrawIndexedIndirectCount(buf, 8, buf, 4, 3)
+                    }
+                    _ => {}
+                }
+            }
+            let mut device = MetalDevice::new(caps).unwrap();
+            device.register_shaders(rec.metal_variants.clone()).unwrap();
+            let pixels = readback_bytes(&replay(&mut device, &[frame]), 1);
+            let green = count_color(&pixels, [0, 255, 0, 255]);
+            match count {
+                0 => assert_eq!(green, 0),
+                1 => assert!(green > 0 && green < count_color(&expected, [0, 255, 0, 255])),
+                _ => assert!(
+                    pixels == expected,
+                    "{format:?} count {count}: {green} green pixels"
+                ),
+            }
+        }
+    }
 }

@@ -417,6 +417,7 @@ impl Transfers {
                         .position(|c| matches!(c, Command::EndRenderPass))
                         .expect("validated pass");
                     let commands = &commands[..end];
+                    let lists = indirect::prepare_counted(device, scope, commands, staged)?;
                     let clamped_spec =
                         indirect::prepare_pass(device, self, scope, commands, staged)?;
                     let no_depth =
@@ -444,6 +445,7 @@ impl Transfers {
                             no_depth,
                             sample,
                             indirect: clamped,
+                            lists: &lists,
                         },
                         &mut device.count,
                     )?;
