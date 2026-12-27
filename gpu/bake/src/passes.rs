@@ -263,32 +263,54 @@ pub fn scratch(shader: &Shader, index: usize) -> Scratch {
         };
         (var.space == AddressSpace::WorkGroup && n.get() >= lanes?).then_some((g, n.get()))
     };
-    let indices_safe = m.functions.iter().all(|(_, helper)| {
-        helper
-            .expressions
-            .iter()
-            .all(|(_, e)| !matches!(e, E::Access { .. }))
-    }) && x.iter().all(|(_, e)| match *e {
-        E::Access { base, index } => array(base, index).is_some(),
-        _ => true,
-    });
+    let indices_safe = x.iter().any(|(_, e)| matches!(e, E::Access { .. }))
+        && m.functions.iter().all(|(_, helper)| {
+            helper
+                .expressions
+                .iter()
+                .all(|(_, e)| !matches!(e, E::Access { .. }))
+        })
+        && x.iter().all(|(_, e)| match *e {
+            E::Access { base, index } => array(base, index).is_some(),
+            _ => true,
+        });
     // Each invocation writes one whole element before the first barrier.
     // No earlier loads, calls, control flow or other live scratch variables.
-    let initialized=(||{
-        let mut ops=f.body.iter().filter(|s|!matches!(s,S::Emit(_)));
-        let S::Store{pointer,..}=ops.next()? else{return None};
-        let E::Access{base,index:idx}=x[*pointer] else{return None};
-        let (g,n)=array(base,idx)?;
-        if n!=lanes? || !matches!(ops.next()?,S::ControlBarrier(flags) if flags.contains(naga::Barrier::WORK_GROUP)){return None;}
-        for s in f.body.iter().take_while(|s|!matches!(s,S::ControlBarrier(_))){
-            if let S::Emit(r)=s && r.clone().any(|h|matches!(x[h],E::Load{..})){return None;}
+    let full_store = || {
+        let mut ops = f.body.iter().filter(|s| !matches!(s, S::Emit(_)));
+        let S::Store { pointer, .. } = ops.next()? else {
+            return None;
+        };
+        let E::Access { base, index: idx } = x[*pointer] else {
+            return None;
+        };
+        let (g, n) = array(base, idx)?;
+        let S::ControlBarrier(flags) = ops.next()? else {
+            return None;
+        };
+        if n != lanes? || !flags.contains(naga::Barrier::WORK_GROUP) {
+            return None;
         }
-        let usage=shader.info.get_entry_point(index);
-        m.global_variables.iter().all(|(h,v)|h==g||v.space!=AddressSpace::WorkGroup||usage[h].is_empty()).then_some(())
-    })().is_some();
+        for s in f
+            .body
+            .iter()
+            .take_while(|s| !matches!(s, S::ControlBarrier(_)))
+        {
+            if let S::Emit(r) = s
+                && r.clone().any(|h| matches!(x[h], E::Load { .. }))
+            {
+                return None;
+            }
+        }
+        let usage = shader.info.get_entry_point(index);
+        m.global_variables
+            .iter()
+            .all(|(h, v)| h == g || v.space != AddressSpace::WorkGroup || usage[h].is_empty())
+            .then_some(())
+    };
     Scratch {
         indices_safe,
-        initialized,
+        initialized: full_store().is_some(),
     }
 }
 
@@ -353,6 +375,20 @@ mod tests {
         let proof = scratch(&short, 0);
         assert!(!proof.initialized && !proof.indices_safe);
     }
+    #[cfg(feature = "vulkan")]
+    #[test]
+    #[ignore = "requires pinned SPIR-V validator"]
+    fn optimized_specialization_passes_validation() {
+        use crate::{Specialization, SpecializedShader, SpirvValidator};
+        let validator = SpirvValidator::open(std::env::var_os("EXACT_SPIRV_VAL").unwrap()).unwrap();
+        let source = format!(
+            "enable f16; @id(7) override gain:f16=0.5h; {}",
+            KERNEL.replace("n*3u+1u", "n*3u+u32(gain)")
+        );
+        let shader = SpecializedShader::new(&source, &[], Specialization::Native).unwrap();
+        shader.bake_vulkan(&[], &validator).unwrap();
+    }
+
     #[cfg(feature = "vulkan")]
     #[test]
     fn spirv_keeps_the_authored_barrier() {
