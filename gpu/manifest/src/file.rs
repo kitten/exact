@@ -464,3 +464,17 @@ pub use dxil_file::{decode_dxil_manifest, encode_dxil_manifest};
 #[path = "platform_file.rs"]
 mod platform_file;
 pub use platform_file::{decode_platform_manifest, encode_platform_manifest};
+
+impl BakedMetalVariant {
+    /// Retain the seal of the original library while deriving a registration
+    /// identity for this set of pipeline constants.
+    pub fn specialized(mut self, constants: &crate::PipelineConstants) -> Result<Self, String> {
+        if self.manifest_sha256 != self.digest() || self.key != self.reflection.key {
+            return Err("corrupt Metal specialization input".into());
+        }
+        self.key = constants.key(self.key);
+        self.reflection.key = self.key;
+        self.manifest_sha256 = self.digest();
+        Ok(self)
+    }
+}

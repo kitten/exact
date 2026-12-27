@@ -1,5 +1,7 @@
 //! The Metal library registration record (LLP 1187 D2 and D3).
 #![forbid(unsafe_code)]
+mod constants;
+pub use constants::{ConstantValue, PipelineConstants};
 use exact_gpu_device::{
     BindingKind, ScalarKind, ShaderEntryReflection, ShaderKey, ShaderReflection, Stages,
     VertexFormat, VertexInput, VertexLayout,
