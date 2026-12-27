@@ -87,6 +87,7 @@ resources! {
 }
 
 pub(super) struct Shader {
+    pub page_modules: Option<(&'static str, Vec<ffi::Owned<vk::ShaderModule>>)>,
     pub artifact: BakedVulkanShader,
     /// The module of each reflected entry, in the reflection's order.
     pub modules: Vec<ffi::Owned<vk::ShaderModule>>,
@@ -327,7 +328,7 @@ pub(super) struct GroupLayout {
 
 impl GroupLayout {
     fn new(cx: &Rc<ffi::Context>, entries: &[BindingLayout]) -> Result<Self, ffi::Error> {
-        let slots: Vec<_> = entries
+        let mut slots: Vec<_> = entries
             .iter()
             .map(|e| {
                 vk::DescriptorSetLayoutBinding::default()
@@ -348,6 +349,16 @@ impl GroupLayout {
         #[cfg(test)]
         crate::model::matched()
             .log(|| format!("set layout: flags none, nothing chained, {slots:?}"));
+        if cx.page_mesh.is_some() && entries.iter().map(|e| e.binding).eq([0, 1, 2, 3, 4, 5, 15]) {
+            slots[6].stage_flags |= vk::ShaderStageFlags::MESH_EXT;
+            slots.push(
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(14)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(12)
+                    .stage_flags(vk::ShaderStageFlags::MESH_EXT),
+            );
+        }
         let raw = cx.set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&slots))?;
         Ok(Self {
             raw,
@@ -386,6 +397,8 @@ impl Group {
         entries: &[Binding],
         r: &Resources<'_>,
     ) -> Result<Self, ffi::Error> {
+        let pages =
+            cx.page_mesh.is_some() && layout.entries.keys().copied().eq([0, 1, 2, 3, 4, 5, 15]);
         let mut slots = Vec::with_capacity(entries.len());
         let mut counts = BTreeMap::new();
         let mut buffers = Vec::new();
@@ -397,7 +410,10 @@ impl Group {
         for entry in entries {
             let binding = &layout.entries[&entry.binding];
             let kind = binding.kind;
-            let stages = shader_stages(binding.visibility);
+            let mut stages = shader_stages(binding.visibility);
+            if pages {
+                stages |= Stage::MESH_SHADER_EXT;
+            }
             let descriptor_type = cv::binding(kind);
             *counts.entry(descriptor_type.as_raw()).or_insert(0) += 1;
             let descriptor = match entry.resource {
@@ -489,6 +505,11 @@ impl Group {
             };
             slots.push((entry.binding, descriptor_type, descriptor));
         }
+        if pages {
+            *counts
+                .entry(vk::DescriptorType::STORAGE_BUFFER.as_raw())
+                .or_insert(0) += 12;
+        }
         let counts: Vec<_> = counts
             .into_iter()
             .map(|(ty, count)| vk::DescriptorPoolSize {
@@ -502,6 +523,30 @@ impl Group {
                 .pool_sizes(&counts),
         )?;
         let set = cx.descriptor_set(pool.raw, layout.raw.raw, &slots)?;
+        if pages {
+            let stream = entries
+                .iter()
+                .find(|e| e.binding == 1)
+                .ok_or("missing VSM stream".to_string())?;
+            let BindingResource::Buffer(h, 0, 402653184) = stream.resource else {
+                return Err("invalid VSM stream".to_string().into());
+            };
+            let mut geometry = [vk::DescriptorBufferInfo::default(); 4];
+            for (i, info) in geometry.iter_mut().enumerate() {
+                let entry = entries
+                    .iter()
+                    .find(|e| e.binding == 2 + i as u32)
+                    .ok_or("missing VSM source".to_string())?;
+                let BindingResource::Buffer(h, offset, size) = entry.resource else {
+                    return Err("invalid VSM source".to_string().into());
+                };
+                *info = vk::DescriptorBufferInfo::default()
+                    .buffer(r.buffer(h.index).raw())
+                    .offset(offset)
+                    .range(size);
+            }
+            cx.page_banks(set, r.buffer(h.index).raw(), geometry);
+        }
         Ok(Self {
             _pool: pool,
             set,
@@ -521,6 +566,14 @@ pub(super) struct PipelineLayout {
 }
 
 impl PipelineLayout {
+    pub fn page_stream(&self) -> bool {
+        self.groups.len() == 1
+            && self.groups[0]
+                .entries
+                .keys()
+                .copied()
+                .eq([0, 1, 2, 3, 4, 5, 15])
+    }
     fn new(cx: &Rc<ffi::Context>, groups: Vec<Rc<GroupLayout>>) -> Result<Self, ffi::Error> {
         let handles: Vec<_> = groups.iter().map(|g| g.raw.raw).collect();
         #[cfg(test)]
@@ -620,6 +673,18 @@ impl Prepared {
                 shader.modules[index].raw,
                 CString::new(name).expect("preflight refused a null byte"),
             ));
+        }
+        if let Some((vertex, modules)) = &shader.page_modules
+            && arena(frame, desc.vertex_entry)? == vertex.as_bytes()
+        {
+            stages = [
+                vk::ShaderStageFlags::MESH_EXT,
+                vk::ShaderStageFlags::FRAGMENT,
+            ]
+            .into_iter()
+            .zip(modules)
+            .map(|(stage, m)| (stage, m.raw, CString::new("main").unwrap()))
+            .collect();
         }
         let minimums = crate::preflight::minimums(&entries);
         #[cfg(all(test, feature = "corpus"))]
@@ -1023,6 +1088,13 @@ impl<M: Mode> GraphicsQueue<M> {
                     let layout = r.pipeline_layout(d.layout.index).clone();
                     let shader = r.shader(d.shader.index);
                     let name = arena(frame, d.entry).map_err(|e| fail(e.into()))?;
+                    let name = if let Some(program) = cx.page_program()
+                        && name == program.bin.as_bytes()
+                    {
+                        program.mesh_bin.as_bytes()
+                    } else {
+                        name
+                    };
                     let reflected = &shader.artifact.reflection.entries;
                     let idx = reflected
                         .iter()

@@ -229,7 +229,7 @@ impl Adapter {
         instance: &Instance,
         requested: Capabilities,
         #[cfg(feature = "runtime-creation")] provider: Option<&dyn VulkanProvider>,
-    ) -> std::result::Result<(ash::Device, vk::Queue), String> {
+    ) -> std::result::Result<(ash::Device, vk::Queue, bool), String> {
         let p = self.profile;
         debug_assert!(p.grant(requested).is_ok(), "granted before ranking");
         let priorities = [1.0];
@@ -253,8 +253,14 @@ impl Adapter {
             .storage_buffer16_bit_access(true)
             .uniform_and_storage_buffer16_bit_access(true);
         let mut extensions = p.extensions::<M>();
+        let pages = pages::supported(instance, self);
+        let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default().mesh_shader(true);
+        if pages {
+            extensions.push(ext::mesh_shader::NAME.as_ptr());
+        }
         let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default()
-            .shader_sampled_image_array_non_uniform_indexing(true);
+            .shader_sampled_image_array_non_uniform_indexing(self.sampled_indexing)
+            .shader_storage_buffer_array_non_uniform_indexing(pages);
         if self.sampled_indexing && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(ext::descriptor_indexing::NAME.as_ptr());
         }
@@ -305,7 +311,10 @@ impl Adapter {
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
             .enabled_features(&features);
-        if self.sampled_indexing {
+        if pages {
+            info = info.push_next(&mut mesh);
+        }
+        if self.sampled_indexing || pages {
             info = info.push_next(&mut indexing);
         }
         // Vulkan 1.3 requires every device to support `robustImageAccess`.
@@ -372,7 +381,7 @@ impl Adapter {
             };
             let raw = create()?;
             let queue = raw.get_device_queue(self.family, 0);
-            (raw, queue)
+            (raw, queue, pages)
         };
         if p.feedback == Path::Extension
             && let Ok(mut log) = instance.diagnostics.lock()

@@ -19,6 +19,8 @@ pub(super) use commands::{Encoder, OwnedEncoder};
 #[cfg(feature = "borrowed-presentation")]
 pub(crate) mod borrowed;
 mod copies;
+mod pages;
+pub use pages::PageMesh;
 mod encode;
 #[cfg(test)]
 mod layer_fault;
@@ -74,6 +76,7 @@ pub(super) type Result<T> = std::result::Result<T, vk::Result>;
 pub(super) type Diagnostics = Mutex<Vec<String>>;
 
 struct Instance {
+    program: Option<&'static crate::PageMesh>,
     #[cfg(feature = "runtime-creation")]
     external: bool,
     api: u32,
@@ -289,6 +292,7 @@ impl Instance {
             !m.contains("BestPractices-vkCreateInstance-specialuse-extension-debugging")
         });
         let mut instance = Self {
+            program: None,
             #[cfg(feature = "runtime-creation")]
             external: provider.is_some(),
             api,
@@ -356,6 +360,7 @@ pub(super) struct Context {
     fences: [vk::Fence; 3],
     memory: RefCell<Option<MemoryPools>>,
     extensions: Extensions,
+    pub(crate) page_mesh: Option<ext::mesh_shader::Device>,
     pub profile: Profile,
     pub sampled_indexing: bool,
     pub extended_storage: bool,
@@ -540,7 +545,7 @@ impl Context {
         #[cfg(feature = "runtime-creation")] provider: Option<&dyn VulkanProvider>,
     ) -> std::result::Result<(Rc<Self>, Option<vk::Result>), String> {
         let platform = instance.platform;
-        let (raw, queue) = a.create::<M>(
+        let (raw, queue, mesh) = a.create::<M>(
             &instance,
             requested,
             #[cfg(feature = "runtime-creation")]
@@ -549,6 +554,7 @@ impl Context {
         let extensions = Extensions::load(a.profile, &instance.raw, &raw);
         let wsi = platform.map(|_| swapchain::Wsi::new(&instance, &raw, &a));
         let mut device = Self {
+            page_mesh: mesh.then(|| ext::mesh_shader::Device::new(&instance.raw, &raw)),
             wsi,
             instance,
             queue,
