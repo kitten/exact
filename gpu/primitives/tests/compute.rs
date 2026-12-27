@@ -31,13 +31,19 @@ fn validator() -> SpirvValidator {
 #[test]
 #[ignore = "requires SPIRV-Tools 2025.1"]
 fn vulkan_and_metal_bindings() {
-    let plan = Plan::new(Records::words(129), Operation::Exclusive, 0).unwrap();
-    let metal = translate_metal(plan.wgsl(), &[]).unwrap();
-    let vk = bake_vulkan(plan.wgsl(), &[&[]], &validator()).unwrap();
-    vk.verify().unwrap();
-    assert_eq!(metal.reflection, vk.reflection);
-    assert_eq!(metal.stages[0].workgroup_size, [128, 1, 1]);
-    assert_eq!(metal.reflection.entries[0].bindings.len(), 4);
+    let validator = validator();
+    for kernel in [Kernel::Scan, Kernel::Tree, Kernel::Subgroup] {
+        let metal = translate_metal(kernel.wgsl(), &[]).unwrap();
+        let vk = bake_vulkan(kernel.wgsl(), &[&[]], &validator).unwrap();
+        vk.verify().unwrap();
+        assert_eq!(metal.reflection, vk.reflection);
+        assert_eq!(metal.stages[0].workgroup_size, [128, 1, 1]);
+        assert_eq!(metal.reflection.entries[0].bindings.len(), 4);
+        assert_eq!(
+            exact_gpu_manifest::vulkan::spirv_uses_subgroups(&vk.modules[0]),
+            kernel == Kernel::Subgroup
+        );
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -55,6 +61,10 @@ mod native {
             exact_gpu_manifest::MetalMathMode::DefaultFast,
         )
         .unwrap();
+        assert_eq!(
+            shader.requires_compute_subgroups,
+            caps.has(Capability::ComputeSubgroups)
+        );
         device.register_shaders(vec![shader]).unwrap();
         device
     }
@@ -63,14 +73,13 @@ mod native {
     fn open(source: &str, caps: Capabilities) -> impl Device {
         let mut device = exact_gpu_vulkan::VulkanDevice::new(caps).unwrap();
         let shader = bake_vulkan(source, &[&[]], &validator()).unwrap();
-        device
-            .register_manifest(&exact_gpu_manifest::encode_vulkan_manifest(&[shader]).unwrap())
-            .unwrap();
+        // SAFETY: bake_vulkan just validated these exact words with the pinned validator.
+        unsafe { device.register_shaders(vec![shader]) }.unwrap();
         device
     }
 
     fn check(cases: Vec<(Plan, Vec<u32>, Vec<u32>)>, caps: Capabilities) {
-        let source = cases[0].0.wgsl();
+        let source = cases[0].0.kernel().wgsl();
         let mut device = open(source, caps);
         let generation = device.generation();
         let shader = Handle::new(0, generation);
@@ -84,7 +93,8 @@ mod native {
         };
         let mut expected = vec![];
         for (n, (plan, data, result)) in cases.into_iter().enumerate() {
-            assert_eq!(plan.wgsl(), source);
+            assert_eq!(plan.kernel().wgsl(), source);
+            assert_eq!(plan.kernel().requires(), caps);
             let first = n as u32 * 512;
             let input = Handle::new(first, generation);
             let output = Handle::new(first + 1, generation);
@@ -240,5 +250,44 @@ mod native {
             cases.push((plan, input, pairs.into_iter().flatten().collect()));
         }
         check(cases, Capabilities(0));
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "linux", ignore = "requires Vulkan and SPIRV-Tools 2025.1")]
+    fn reductions_with_and_without_subgroups() {
+        for granted in [Capabilities(0), Capabilities::COMPUTE_SUBGROUPS] {
+            let mut cases = vec![];
+            for count in [0, 127, 16385] {
+                let records = Records {
+                    start: 1,
+                    stride: 2,
+                    field: 1,
+                    count,
+                };
+                let values: Vec<_> = (0..count)
+                    .map(|i| (i + 1).wrapping_mul(0x9e3779b9))
+                    .collect();
+                let mut input = vec![0];
+                for &value in &values {
+                    input.extend([0, value]);
+                }
+                for (reduction, result) in [
+                    (
+                        Reduction::Sum,
+                        values.iter().copied().fold(0u32, u32::wrapping_add),
+                    ),
+                    (
+                        Reduction::Min,
+                        values.iter().copied().min().unwrap_or(u32::MAX),
+                    ),
+                    (Reduction::Max, values.iter().copied().max().unwrap_or(0)),
+                ] {
+                    let plan =
+                        Plan::new(records, Operation::Reduce { reduction, granted }, 0).unwrap();
+                    cases.push((plan, input.clone(), vec![result]));
+                }
+            }
+            check(cases, granted);
+        }
     }
 }

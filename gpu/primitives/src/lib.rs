@@ -27,7 +27,22 @@ impl Records {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub enum Reduction {
+    /// Wrapping addition. Empty input yields zero.
+    Sum = 0,
+    /// Empty input yields u32::MAX.
+    Min = 1,
+    /// Empty input yields zero.
+    Max = 2,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub enum Operation {
+    /// Reduce the selected field to one word using the device's granted capabilities.
+    Reduce {
+        reduction: Reduction,
+        granted: Capabilities,
+    },
     /// One wrapping u32 prefix per record.
     Exclusive,
     Inclusive,
@@ -42,7 +57,47 @@ pub enum Operation {
     },
 }
 
+/// Bake each needed module once and select its registered handle at setup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kernel {
+    Scan,
+    Tree,
+    Subgroup,
+}
+
+impl Kernel {
+    pub fn requires(self) -> Capabilities {
+        if self == Self::Subgroup {
+            Capabilities::COMPUTE_SUBGROUPS
+        } else {
+            Capabilities(0)
+        }
+    }
+
+    #[cfg(not(exact_baked_shaders))]
+    pub fn wgsl(self) -> &'static str {
+        match self {
+            Self::Scan => concat!(
+                include_str!("common.wgsl"),
+                include_str!("radix.wgsl"),
+                include_str!("scan.wgsl")
+            ),
+            Self::Tree => concat!(
+                include_str!("common.wgsl"),
+                include_str!("tree.wgsl"),
+                include_str!("reduce.wgsl")
+            ),
+            Self::Subgroup => concat!(
+                include_str!("common.wgsl"),
+                include_str!("subgroup.wgsl"),
+                include_str!("reduce.wgsl")
+            ),
+        }
+    }
+}
+
 pub struct Plan {
+    kernel: Kernel,
     input_words: u32,
     output_words: u32,
     scratch_words: u32,
@@ -72,6 +127,7 @@ impl Plan {
             .ok_or("source end overflows u32")?
             .max(1);
         let (operation, argument, width) = match op {
+            Operation::Reduce { reduction, .. } => (reduction as u32, 0, 1),
             Operation::RadixSort { bits } if (1..=32).contains(&bits) => (3, 0, words),
             Operation::RadixSort { .. } => return Err("select 1 to 32 radix bits"),
             Operation::Exclusive => (0, 0, count),
@@ -91,6 +147,48 @@ impl Plan {
                     .checked_add(1)
                     .ok_or("count offset overflows u32")?,
             );
+        }
+
+        if let Operation::Reduce { granted, .. } = op {
+            let kernel = if granted.has(Capability::ComputeSubgroups) {
+                Kernel::Subgroup
+            } else {
+                Kernel::Tree
+            };
+            let mut length = count;
+            let mut base = 0;
+            let mut parent = 0;
+            let mut steps = vec![];
+            loop {
+                let stage = u32::from(!steps.is_empty());
+                steps.push([
+                    count,
+                    start,
+                    stride,
+                    field,
+                    output_word,
+                    operation,
+                    0,
+                    stage,
+                    length,
+                    base,
+                    parent,
+                    0,
+                ]);
+                if length <= 128 {
+                    break;
+                }
+                length = length.div_ceil(128);
+                base = parent;
+                parent += length;
+            }
+            return Ok(Self {
+                kernel,
+                input_words,
+                output_words,
+                scratch_words: parent.max(1),
+                steps,
+            });
         }
 
         // Each level holds local exclusive ranks. Its block totals are the
@@ -144,6 +242,7 @@ impl Plan {
             push(operation, argument + bit, 2, levels[0]);
         }
         Ok(Self {
+            kernel: Kernel::Scan,
             input_words,
             output_words,
             scratch_words: total + 1 + indices,
@@ -164,12 +263,7 @@ impl Plan {
         self.steps.len()
     }
 
-    #[cfg(not(exact_baked_shaders))]
-    pub fn wgsl(&self) -> &'static str {
-        concat!(
-            include_str!("common.wgsl"),
-            include_str!("radix.wgsl"),
-            include_str!("scan.wgsl")
-        )
+    pub fn kernel(&self) -> Kernel {
+        self.kernel
     }
 }
