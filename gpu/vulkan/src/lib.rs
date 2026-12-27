@@ -47,6 +47,7 @@ mod presentation_mode;
 pub use present::SurfacePlatform;
 use presentation_mode::Mode;
 mod profile;
+mod ranges;
 mod render;
 mod resources;
 mod slots;

@@ -2,7 +2,9 @@ use super::*;
 const CHUNK: usize = 1 << 20;
 const RUN: usize = 2 * CHUNK;
 
-/// Completed chunks are budgeted by the last accepted upload shape, not by age.
+/// Each size has a ring of persistently mapped pages. Encoding borrows the
+/// oldest completed pages. Only submission advances the head, and completion
+/// puts the pages back at the tail. The last accepted frame sets the budget.
 #[derive(Default)]
 pub(super) struct Belt {
     standard: Bucket,
@@ -11,7 +13,7 @@ pub(super) struct Belt {
 
 #[derive(Default)]
 struct Bucket {
-    free: Vec<Chunk>,
+    free: std::collections::VecDeque<Chunk>,
     quota: usize,
 }
 
@@ -53,14 +55,14 @@ impl Belt {
         {
             if used != 0 {
                 let bucket = self.bucket_mut(size).expect("borrowed bucket");
-                bucket.free.truncate(bucket.free.len() - used);
+                bucket.free.drain(..used);
             }
         }
         for chunk in &transfers.chunks {
-            if chunk.requested == CHUNK {
+            if chunk.len() == CHUNK {
                 self.standard.quota += 3;
             } else {
-                self.large.entry(chunk.requested).or_default().quota += 3;
+                self.large.entry(chunk.len()).or_default().quota += 3;
             }
         }
         self.standard.free.truncate(self.standard.quota);
@@ -78,23 +80,19 @@ impl Belt {
             .free
             .iter()
             .chain(self.large.values().flat_map(|b| &b.free));
-        chunks.map(|c| crate::memory::size(&*c.buffer)).sum()
+        chunks.map(|c| crate::memory::size(&**c.buffer())).sum()
     }
     pub fn recycle(&mut self, chunks: &mut Vec<Chunk>) {
         for chunk in chunks.drain(..) {
-            if let Some(bucket) = self.bucket_mut(chunk.requested)
+            if let Some(bucket) = self.bucket_mut(chunk.len())
                 && bucket.free.len() < bucket.quota
             {
-                bucket.free.push(chunk);
+                bucket.free.push_back(chunk);
             }
         }
     }
 }
-#[derive(Clone)]
-pub(super) struct Chunk {
-    buffer: Obj<dyn MTLBuffer>,
-    requested: usize,
-}
+use ffi::Upload as Chunk;
 pub(super) struct Readback {
     pub buffer: Obj<dyn MTLBuffer>,
     pub width: u32,
@@ -259,7 +257,7 @@ impl Transfers {
     /// The upload chunks, indirect scratch buffers, and readback buffers this submission holds.
     #[cfg(debug_assertions)]
     pub fn held_bytes(&self) -> u64 {
-        let chunks = self.chunks.iter().map(|c| &c.buffer);
+        let chunks = self.chunks.iter().map(Chunk::buffer);
         let buffers = chunks
             .chain(self.indirect_scratch.iter())
             .chain(self.reads.iter().map(|r| r.buffer()));
@@ -296,7 +294,7 @@ impl Transfers {
         let requested = CHUNK.max(len);
         let start = self.cursor.next_multiple_of(alignment);
         if let Some(b) = self.chunks.last()
-            && start + len <= b.buffer.length()
+            && start + len <= b.len()
         {
             self.cursor = start + len;
             return Ok((self.chunks.len() - 1, start));
@@ -314,18 +312,15 @@ impl Transfers {
             &mut self.borrowed_large.last_mut().unwrap().1
         };
         let buf = belt.bucket(requested).and_then(|bucket| {
-            let at = bucket.free.len().checked_sub(*used + 1)?;
+            let chunk = bucket.free.get(*used)?;
             *used += 1;
-            Some(bucket.free[at].clone())
+            Some(chunk.clone())
         });
         let buf = match buf {
             Some(buf) => buf,
             None => {
                 count.staging_allocations(1);
-                Chunk {
-                    buffer: shared(raw, requested)?,
-                    requested,
-                }
+                Chunk::new(shared(raw, requested)?)?
             }
         };
         self.cursor = len;
@@ -567,8 +562,9 @@ impl Transfers {
                             run.len(),
                             4,
                         )?;
-                        let src = &*self.chunks[chunk].buffer;
-                        ffi::write(src, start, run)?;
+                        let page = &self.chunks[chunk];
+                        page.write(start, run);
+                        let src = &**page.buffer();
                         ffi::copy_buffer(
                             blit.get(&mut device.count)?,
                             src,
@@ -605,16 +601,16 @@ impl Transfers {
                             pitch * count,
                             256,
                         )?;
-                        let buffer = &*self.chunks[chunk].buffer;
-                        ffi::write_rows(
-                            buffer,
+                        let page = &self.chunks[chunk];
+                        page.write_rows(
                             offset,
                             pitch,
                             &data[first * src_pitch..],
                             src_pitch,
                             row,
                             count,
-                        )?;
+                        );
+                        let buffer = &**page.buffer();
                         let y_off = (first * bh as usize) as u32;
                         let h_px = (rect.height - y_off).min((count * bh as usize) as u32);
                         ffi::TextureCopy {
