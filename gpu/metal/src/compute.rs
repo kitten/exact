@@ -37,7 +37,18 @@ pub(super) fn prepare_compute_pipeline(
             slots.workgroup_size
         ));
     }
+    let buffers = held
+        .entry
+        .bindings
+        .iter()
+        .filter_map(|b| match b.kind {
+            BindingKind::StorageReadWrite => Some((b.group, b.binding, true)),
+            BindingKind::Uniform | BindingKind::StorageRead => Some((b.group, b.binding, false)),
+            _ => None,
+        })
+        .collect();
     Ok(ComputeState {
+        buffers,
         state,
         slots: slots.clone(),
         workgroup_size: slots.workgroup_size,

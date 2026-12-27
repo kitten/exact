@@ -703,35 +703,23 @@ fn gather_out(@builtin(global_invocation_id) id: vec3u) {
     );
 }
 
-#[test]
-fn metal_compute_pass_emits_timestamp_queries_when_granted() {
-    let supported = MetalDevice::supported_capabilities().expect("supported caps");
-    if !supported.has(Capability::TimestampQueries) {
-        return;
-    }
+fn increment_frame(order: &[u32]) -> Frame {
     let wgsl = "
 @group(0) @binding(0) var<storage, read_write> data: array<u32>;
 @compute @workgroup_size(4, 1, 1)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-    data[id.x] = id.x + 1u;
+    data[id.x] += id.x + 1u;
 }";
     let mut fb = FrameBuilder::new();
     let src = fb.push_bytes(wgsl.as_bytes());
     let entry = fb.push_bytes(b"main");
-    let buf = Handle::new(0, 1);
+
     let sh = Handle::new(0, 1);
     let bgl = Handle::new(0, 1);
-    let bg = Handle::new(0, 1);
+
     let pl = Handle::new(0, 1);
     let cp = Handle::new(0, 1);
     fb.commands.extend([
-        Command::CreateBuffer(
-            buf,
-            BufferDesc {
-                size: 16,
-                usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
-            },
-        ),
         Command::CreateShaderModule(sh, src, Capabilities(0)),
         Command::CreateBindGroupLayout(
             bgl,
@@ -739,14 +727,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 binding: 0,
                 visibility: Stages::Compute,
                 kind: BindingKind::StorageReadWrite,
-            }],
-        ),
-        Command::CreateBindGroup(
-            bg,
-            bgl,
-            vec![Binding {
-                binding: 0,
-                resource: BindingResource::Buffer(buf, 0, 16),
             }],
         ),
         Command::CreatePipelineLayout(pl, vec![bgl]),
@@ -758,18 +738,86 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 entry,
             },
         ),
-        Command::BeginComputePass(ComputePassDesc {
-            reads: vec![],
-            writes: vec![],
-            pass: 77,
-        }),
-        Command::SetComputePipeline(cp),
-        Command::SetComputeBindGroup(0, bg),
-        Command::DispatchWorkgroups(1, 1, 1),
-        Command::EndComputePass,
     ]);
+    for i in 0..=1 {
+        let buf = Handle::new(i, 1);
+        fb.commands.extend([
+            Command::CreateBuffer(
+                buf,
+                BufferDesc {
+                    size: 16,
+                    usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+                },
+            ),
+            Command::CreateBindGroup(
+                Handle::new(i, 1),
+                bgl,
+                vec![Binding {
+                    binding: 0,
+                    resource: BindingResource::Buffer(buf, 0, 16),
+                }],
+            ),
+        ]);
+    }
+    for (i, &index) in order.iter().enumerate() {
+        fb.commands.extend([
+            Command::BeginComputePass(ComputePassDesc {
+                reads: vec![],
+                writes: vec![],
+                pass: 77 + i as u32,
+            }),
+            Command::SetComputePipeline(cp),
+            Command::SetComputeBindGroup(0, Handle::new(index, 1)),
+            Command::DispatchWorkgroups(1, 1, 1),
+            Command::EndComputePass,
+        ]);
+    }
+    fb.commands.push(Command::ReadBuffer {
+        buffer: Handle::new(0, 1),
+        offset: 0,
+        size: 16,
+        into: 42,
+    });
+    fb.build()
+}
+
+#[test]
+fn independent_passes_share_a_side_submission_and_join_before_reuse() {
     let rec = rewrite_frames(
-        &[fb.build()],
+        &[increment_frame(&[0, 1, 0, 1])],
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    for enabled in [false, true] {
+        let mut metal = MetalDevice::new(Capabilities::default()).unwrap();
+        if enabled {
+            metal.set_async_compute(Some(|_| true));
+        }
+        metal.register_shaders(rec.metal_variants.clone()).unwrap();
+        let replies = replay_all(&mut metal, &rec.frames);
+        let expected: Vec<u8> = [2u32, 4, 6, 8]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        assert_eq!(buffer_readbacks(&replies), [(42, expected)]);
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            metal.counters().command_buffers_committed,
+            1 + u64::from(enabled)
+        );
+    }
+}
+
+#[test]
+fn metal_compute_pass_emits_timestamp_queries_when_granted() {
+    let supported = MetalDevice::supported_capabilities().expect("supported caps");
+    if !supported.has(Capability::TimestampQueries) {
+        return;
+    }
+    let frame = increment_frame(&[0]);
+    let rec = rewrite_frames(
+        &[frame],
         exact_gpu_metal::target(),
         MetalMathMode::DefaultFast,
     )

@@ -24,6 +24,7 @@ mod host;
 pub use host::HostLayer;
 mod indirect;
 mod pages;
+mod planner;
 pub use pages::PageMesh;
 #[cfg(debug_assertions)]
 mod memory;
@@ -163,12 +164,22 @@ struct InFlight {
     cmd: Obj<dyn MTLCommandBuffer>,
     transfers: Transfers,
 }
+impl InFlight {
+    fn failed(&self) -> Option<&Obj<dyn MTLCommandBuffer>> {
+        self.transfers
+            .auxiliary
+            .iter()
+            .chain([&self.cmd])
+            .find(|cmd| cmd.status() == MTLCommandBufferStatus::Error)
+    }
+}
+
 pub struct MetalDevice {
     raw: Obj<dyn MTLDevice>,
     adapter: AdapterIdentity,
     queue: Obj<dyn MTLCommandQueue>,
     page_mesh: Option<&'static PageMesh>,
-    auxiliary_entries: &'static [&'static str],
+    async_compute: Option<fn(&str) -> bool>,
     completion: Option<fn(SubmissionId, u64)>,
     auxiliary_queue: Option<Obj<dyn MTLCommandQueue>>,
     event: Obj<dyn MTLSharedEvent>,
@@ -291,7 +302,7 @@ impl MetalDevice {
             Ok(Self {
                 auxiliary_queue: None,
                 page_mesh: None,
-                auxiliary_entries: &[],
+                async_compute: None,
                 completion: None,
                 raw,
                 adapter,
@@ -425,16 +436,11 @@ impl MetalDevice {
         }
         self.table.detach(surface);
     }
-    /// Schedule selected compute passes on a second queue when available.
-    /// Entries must only publish private textures through declared writes.
-    /// Keep their inputs immutable until the first consumer joins each pass.
-    pub fn set_independent_compute(&mut self, entries: &'static [&'static str]) {
-        self.auxiliary_entries = entries;
-        self.auxiliary_queue = if entries.is_empty() {
-            None
-        } else {
-            self.raw.newCommandQueue()
-        };
+    /// Nominate compute entries for overlap. The planner checks all pipelines
+    /// in a pass and joins before the first conflicting use. None selects one queue.
+    pub fn set_async_compute(&mut self, select: Option<fn(&str) -> bool>) {
+        self.async_compute = select;
+        self.auxiliary_queue = select.and_then(|_| self.raw.newCommandQueue());
     }
 
     /// Wait for final timestamps at retirement and report each duration in nanoseconds.
@@ -616,7 +622,7 @@ impl MetalDevice {
                 self.thread.host.then(|| self.raw.clone()),
             )?;
             next.page_mesh = self.page_mesh;
-            next.set_independent_compute(self.auxiliary_entries);
+            next.set_async_compute(self.async_compute);
             next.completion = self.completion;
             next.register_shaders(self.shaders.values().map(|(v, _)| v.clone()).collect())?;
             self.table.reset(generation);
@@ -891,7 +897,7 @@ impl MetalDevice {
                         .event
                         .waitUntilSignaledValue_timeoutMS(oldest.serial, 20)
                 {
-                    if oldest.cmd.status() == MTLCommandBufferStatus::Error {
+                    if oldest.failed().is_some() {
                         break;
                     }
                     if std::time::Instant::now() >= limit {
@@ -940,7 +946,7 @@ impl MetalDevice {
             cmd.encodeSignalEvent_value(ProtocolObject::from_ref(&*self.event), serial);
             self.count.events_signaled(1);
             // No auxiliary submission can escape a failed frame encode.
-            for auxiliary in transfers.auxiliary.drain(..) {
+            if let Some(auxiliary) = &transfers.auxiliary {
                 auxiliary.commit();
                 self.count.command_buffers_committed(1);
             }
@@ -1077,14 +1083,15 @@ impl MetalDevice {
             );
             #[cfg(not(debug_assertions))]
             let (forced_background, forced) = (false, false);
-            if forced_background || forced || f.cmd.status() == MTLCommandBufferStatus::Error {
+            let failed = f.failed();
+            if forced_background || forced || failed.is_some() {
                 // A seeded background refusal is the error Metal gives, read by the same classifier.
                 let failure = ffi::native("describe command buffer failure", || {
                     #[cfg(debug_assertions)]
                     if forced_background {
                         return ffi::command_buffer_error(Some(&ffi::background_refusal()));
                     }
-                    ffi::command_buffer_error(f.cmd.error().as_deref())
+                    ffi::command_buffer_error(failed.unwrap_or(&f.cmd).error().as_deref())
                 });
                 match failure {
                     Ok(ffi::CommandBufferFailure::BackgroundNotPermitted(detail)) => {

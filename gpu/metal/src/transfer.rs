@@ -177,7 +177,7 @@ impl PresentSnapshotReadback {
 
 #[derive(Default)]
 pub(super) struct Transfers {
-    pub auxiliary: Vec<Obj<dyn MTLCommandBuffer>>,
+    pub auxiliary: Option<Obj<dyn MTLCommandBuffer>>,
     pub chunks: Vec<Chunk>,
     cursor: usize,
     borrowed_chunk: usize,
@@ -263,6 +263,7 @@ impl Transfers {
         buffers.map(|b| crate::memory::size(&**b)).sum()
     }
     pub fn reset(&mut self) {
+        self.auxiliary = None;
         reset_vec(&mut self.chunks, 8, 4);
         self.cursor = 0;
         self.borrowed_chunk = 0;
@@ -356,35 +357,22 @@ impl Transfers {
         let mut first_surface = None;
         let mut extra_surfaces = Vec::new();
         let mut picture = None;
-        // Join each independent pass at the first use of its output textures.
-        let mut pending: Vec<(Vec<u32>, Obj<dyn MTLEvent>)> = Vec::new();
+        // Remaining command count at each join, independent of encoder batching.
+        let mut pending: Vec<(usize, Obj<dyn MTLEvent>)> = Vec::new();
         let mut iter = frame.commands.iter();
         while let Some(c) = iter.next() {
             let r = Resources {
                 live: &device.resources,
                 staged,
             };
-            pending.retain(|(outputs, event)| {
-                let touches = match c {
-                    Command::BeginRenderPass(p) => {
-                        p.reads.iter().any(|t| outputs.contains(&t.index))
-                    }
-                    Command::BeginComputePass(p) => p
-                        .reads
-                        .iter()
-                        .chain(&p.writes)
-                        .any(|v| outputs.contains(&r.view_data(v.index).texture)),
-                    Command::CopyTexture { source, target, .. } => {
-                        outputs.contains(&source.index) || outputs.contains(&target.index)
-                    }
-                    Command::ReadTexture { texture, .. } => outputs.contains(&texture.index),
-                    _ => false,
-                };
-                if touches {
+            pending.retain(|(join, event)| {
+                if iter.len() < *join {
                     blit.end();
                     scope.cmd.encodeWaitForEvent_value(event, 2);
+                    false
+                } else {
+                    true
                 }
-                !touches
             });
             match c {
                 Command::BeginRenderPass(pass) => {
@@ -494,31 +482,34 @@ impl Transfers {
                         .timestamps
                         .as_mut()
                         .and_then(|sub| sub.attach_pass(pass.pass));
-                    let split = matches!(commands.first(), Some(Command::SetComputePipeline(h))
-                        if device.auxiliary_entries.contains(&r.compute_pipeline(h.index).slots.entry_wgsl.as_str()));
-                    let auxiliary = device
-                        .auxiliary_queue
-                        .as_ref()
-                        .filter(|_| split)
-                        .and_then(|q| q.commandBuffer().zip(device.raw.newEvent()));
-                    if let Some((cmd, event)) = auxiliary {
-                        device.count.command_buffers_created(1);
+                    let following = &iter.as_slice()[end + 1..];
+                    let auxiliary = device.auxiliary_queue.as_ref().and_then(|queue| {
+                        let select = device.async_compute?;
+                        if !planner::eligible(commands, &r, select) {
+                            return None;
+                        }
+                        let overlap = planner::overlap(c, commands, following, &r);
+                        if overlap == 0 {
+                            return None;
+                        }
+                        let event = device.raw.newEvent()?;
+                        if self.auxiliary.is_none() {
+                            self.auxiliary = Some(queue.commandBuffer()?);
+                            device.count.command_buffers_created(1);
+                        }
+                        Some((self.auxiliary.as_ref()?, event, following.len() - overlap))
+                    });
+                    if let Some((cmd, event, join)) = auxiliary {
                         scope.cmd.encodeSignalEvent_value(&event, 1);
                         cmd.encodeWaitForEvent_value(&event, 1);
                         let side = ffi::EncoderScope {
-                            cmd: &cmd,
+                            cmd,
                             cleanup: scope.cleanup,
                         };
                         compute::compute(&side, commands, &r, sample, &mut device.count)?;
                         cmd.encodeSignalEvent_value(&event, 2);
                         device.count.events_signaled(2);
-                        let outputs = pass
-                            .writes
-                            .iter()
-                            .map(|v| r.view_data(v.index).texture)
-                            .collect();
-                        pending.push((outputs, event));
-                        self.auxiliary.push(cmd);
+                        pending.push((join, event));
                     } else {
                         compute::compute(scope, commands, &r, sample, &mut device.count)?;
                     }

@@ -46,6 +46,7 @@ pub(super) enum Object {
     Sampler(Obj<dyn MTLSamplerState>),
 }
 pub(super) struct ComputeState {
+    pub buffers: Box<[(u32, u32, bool)]>,
     pub state: Obj<dyn MTLComputePipelineState>,
     pub slots: MetalStageSlots,
     pub workgroup_size: [u32; 3],

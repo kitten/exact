@@ -1,0 +1,153 @@
+//! Queue joins use physical resources. Different views and slices can alias.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Resource {
+    Texture(u32),
+    Buffer(usize),
+}
+
+fn buffer(b: &Obj<dyn MTLBuffer>) -> Resource {
+    Resource::Buffer(Retained::as_ptr(b) as usize)
+}
+
+#[derive(Default)]
+struct Access {
+    reads: Vec<Resource>,
+    writes: Vec<Resource>,
+}
+
+impl Access {
+    fn conflicts(&self, other: &Self) -> bool {
+        self.writes
+            .iter()
+            .any(|r| other.reads.contains(r) || other.writes.contains(r))
+            || other.writes.iter().any(|r| self.reads.contains(r))
+    }
+
+    fn pass(&mut self, header: &Command, body: &[Command], r: &Resources) {
+        let texture = |v: &Handle<TextureView>| Resource::Texture(r.view_data(v.index).texture);
+        match header {
+            Command::BeginComputePass(p) => {
+                self.reads.extend(p.reads.iter().map(texture));
+                self.writes.extend(p.writes.iter().map(texture));
+            }
+            Command::BeginRenderPass(p) => {
+                self.reads
+                    .extend(p.reads.iter().map(|h| Resource::Texture(h.index)));
+                for a in &p.colors {
+                    self.writes.push(texture(&a.view));
+                    self.writes.extend(a.resolve.iter().map(texture));
+                }
+                self.writes.extend(p.depth.iter().map(|a| texture(&a.view)));
+            }
+            _ => unreachable!(),
+        }
+        let mut groups = [None; 8];
+        let mut pipeline = None;
+        for command in body {
+            use Command::*;
+            match command {
+                SetComputePipeline(h) => pipeline = Some(r.compute_pipeline(h.index)),
+                SetComputeBindGroup(slot, h) => groups[*slot as usize] = Some(r.group(h.index)),
+                DispatchWorkgroups(..) | DispatchWorkgroupsIndirect(..) => {
+                    if let DispatchWorkgroupsIndirect(h, _) = command {
+                        self.reads.push(buffer(r.buffer(h.index)));
+                    }
+                    let p = pipeline.expect("validated compute pipeline");
+                    for &(group, binding, write) in &p.buffers {
+                        let entries = groups[group as usize].expect("validated compute group");
+                        let Bound::Buffer(b, ..) = render::find_binding(entries, binding) else {
+                            unreachable!("validated buffer binding")
+                        };
+                        if write {
+                            self.writes.push(buffer(b));
+                        } else {
+                            self.reads.push(buffer(b));
+                        }
+                    }
+                }
+                SetBindGroup(_, h) => {
+                    for (_, bound) in &**r.group(h.index) {
+                        if let Bound::Buffer(b, ..) = bound {
+                            self.reads.push(buffer(b));
+                        }
+                    }
+                }
+                SetIndexBuffer(h, ..)
+                | SetVertexBuffer(_, h, ..)
+                | DrawIndirect(h, _)
+                | DrawIndexedIndirect(h, _) => self.reads.push(buffer(r.buffer(h.index))),
+                _ => {}
+            }
+        }
+    }
+}
+
+pub(super) fn eligible(body: &[Command], r: &Resources, select: fn(&str) -> bool) -> bool {
+    let mut selected = false;
+    for cmd in body {
+        if let Command::SetComputePipeline(h) = cmd {
+            if !select(&r.compute_pipeline(h.index).slots.entry_wgsl) {
+                return false;
+            }
+            selected = true;
+        }
+    }
+    selected
+}
+
+// Return the number of independent commands the primary queue can encode
+// before joining. Transfers, presentation and resource changes are barriers.
+pub(super) fn overlap(
+    header: &Command,
+    body: &[Command],
+    following: &[Command],
+    r: &Resources,
+) -> usize {
+    let mut side = Access::default();
+    side.pass(header, body, r);
+    let mut main = Access::default();
+    let mut rest = following;
+    while let [
+        next @ (Command::BeginComputePass(_) | Command::BeginRenderPass(_)),
+        tail @ ..,
+    ] = rest
+    {
+        let end = tail
+            .iter()
+            .position(|c| matches!(c, Command::EndComputePass | Command::EndRenderPass))
+            .expect("validated pass");
+        main.reads.clear();
+        main.writes.clear();
+        main.pass(next, &tail[..end], r);
+        if side.conflicts(&main) {
+            break;
+        }
+        rest = &tail[end + 1..];
+    }
+    following.len() - rest.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_reads_overlap_but_either_writer_joins() {
+        for resource in [Resource::Texture(7), Resource::Buffer(7)] {
+            let read = Access {
+                reads: vec![resource],
+                writes: vec![],
+            };
+            let write = Access {
+                reads: vec![],
+                writes: vec![resource],
+            };
+            assert!(!read.conflicts(&read));
+            assert!(read.conflicts(&write));
+            assert!(write.conflicts(&read));
+            assert!(write.conflicts(&write));
+        }
+    }
+}
