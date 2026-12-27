@@ -64,7 +64,7 @@ pub(super) enum Bound {
 }
 pub(super) struct Pipeline {
     #[cfg(target_os = "macos")]
-    pub mesh: Option<pages::Mesh>,
+    pub mesh: Option<&'static MeshProgram>,
     pub state: Obj<dyn MTLRenderPipelineState>,
     pub depth: Option<Obj<dyn MTLDepthStencilState>>,
     pub desc: PipelineDesc,
@@ -78,7 +78,7 @@ pub(super) struct StagedResources {
 }
 struct PreparedPipeline {
     #[cfg(target_os = "macos")]
-    mesh: Option<pages::Mesh>,
+    mesh: Option<&'static MeshProgram>,
     archive_key: Option<([u8; 32], archive::PipelineKey)>,
     descriptor: Retained<MTLRenderPipelineDescriptor>,
     depth: Option<Obj<dyn MTLDepthStencilState>>,
@@ -343,10 +343,15 @@ impl MetalDevice {
                             )
                             .and_then(|mut prepared| {
                                 #[cfg(target_os = "macos")]
-                                if let Some(program) = self.page_mesh
-                                    && arena(frame, d.vertex_entry)? == program.vertex.as_bytes()
                                 {
-                                    prepared.mesh = Some(pages::create(&self.raw, program)?);
+                                    let vertex = arena(frame, d.vertex_entry)?;
+                                    prepared.mesh = self
+                                        .mesh_programs
+                                        .iter()
+                                        .find(|p| p.vertex.as_bytes() == vertex);
+                                    if prepared.mesh.is_some() {
+                                        return Ok(prepared);
+                                    }
                                 }
                                 if matches!(self.archive, Some(archive::Archive::Collect(_))) {
                                     prepared.archive_key = Some((
@@ -388,7 +393,7 @@ impl MetalDevice {
                         d,
                         &entry.0,
                         &entry.1,
-                        self.page_mesh,
+                        self.mesh_programs,
                         compute_minimums.remove(&id).unwrap_or_default(),
                     )
                     .map_err(fail)?;
@@ -425,6 +430,17 @@ impl MetalDevice {
                 }
             };
             self.count.pipelines_created(1);
+            #[cfg(target_os = "macos")]
+            if let Some(program) = prepared.mesh {
+                let state = program
+                    .create(&self.raw, &prepared.descriptor, &prepared.desc)
+                    .map_err(|reason| Refusal {
+                        command_index,
+                        reason,
+                    })?;
+                staged.insert_pipeline(id, prepared, state);
+                continue;
+            }
             if parallel {
                 let result = ffi::start_pipeline(&self.raw, &prepared.descriptor);
                 waiting.push((command_index, id, prepared, result));

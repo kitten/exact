@@ -197,12 +197,11 @@ pub(super) fn render(
             | Command::DrawIndexedIndirect(..) => {
                 let (_, p, topology) = pipeline.expect("validated pipeline");
                 #[cfg(target_os = "macos")]
-                if let Some(mesh) = &p.mesh {
-                    let Command::DrawIndirect(queue, 16) = c else {
-                        return Err("VSM mesh requires indirect page draw".into());
+                if let Some(mesh) = p.mesh {
+                    let Command::DrawIndirect(queue, offset) = c else {
+                        return Err("mesh pipeline requires DrawIndirect".into());
                     };
-                    let group = groups[0].ok_or("missing VSM group")?;
-                    mesh.encode(&enc, group, r.buffer(queue.index))?;
+                    mesh.encode(&enc, &groups, r.buffer(queue.index), *offset)?;
                     count.draws(1);
                     continue;
                 }

@@ -23,8 +23,8 @@ pub use frame_executor::{MetalFrameBinding, MetalFrameExecutor};
 mod host;
 pub use host::HostLayer;
 mod indirect;
-mod pages;
-pub use pages::PageMesh;
+mod mesh;
+pub use mesh::{MeshBuffer, MeshProgram};
 #[cfg(debug_assertions)]
 mod memory;
 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -166,7 +166,7 @@ pub struct MetalDevice {
     raw: Obj<dyn MTLDevice>,
     adapter: AdapterIdentity,
     queue: Obj<dyn MTLCommandQueue>,
-    page_mesh: Option<&'static PageMesh>,
+    mesh_programs: &'static [MeshProgram],
     auxiliary_entries: &'static [&'static str],
     completion: Option<fn(SubmissionId, u64)>,
     auxiliary_queue: Option<Obj<dyn MTLCommandQueue>>,
@@ -289,7 +289,7 @@ impl MetalDevice {
             let table = ResourceTable::new(1, requested).with_adapter(adapter.clone());
             Ok(Self {
                 auxiliary_queue: None,
-                page_mesh: None,
+                mesh_programs: &[],
                 auxiliary_entries: &[],
                 completion: None,
                 raw,
@@ -614,7 +614,7 @@ impl MetalDevice {
                 self.thread.clone(),
                 self.thread.host.then(|| self.raw.clone()),
             )?;
-            next.page_mesh = self.page_mesh;
+            next.mesh_programs = self.mesh_programs;
             next.set_independent_compute(self.auxiliary_entries);
             next.completion = self.completion;
             next.register_shaders(self.shaders.values().map(|(v, _)| v.clone()).collect())?;

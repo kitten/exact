@@ -7,17 +7,15 @@ pub(super) fn prepare_compute_pipeline(
     d: &ComputePipelineDesc,
     variant: &BakedMetalVariant,
     libraries: &[Obj<dyn MTLLibrary>],
-    program: Option<&PageMesh>,
+    programs: &[MeshProgram],
     minimums: validate::BindingSizes,
 ) -> Result<ComputeState, String> {
     let name = arena(frame, d.entry)?;
-    let selected = if let Some(p) = program
-        && name == p.bin.as_bytes()
-    {
-        p.mesh_bin.as_bytes()
-    } else {
-        name
-    };
+    let selected = programs
+        .iter()
+        .filter_map(|p| p.compute)
+        .find(|(entry, _)| entry.as_bytes() == name)
+        .map_or(name, |(_, native)| native.as_bytes());
     let held = variant
         .stage(selected, Stages::Compute)
         .ok_or("missing Metal compute stage map")?;
