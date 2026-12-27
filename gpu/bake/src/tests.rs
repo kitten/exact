@@ -284,3 +284,25 @@ fn gather(t: texture_2d<f32>, samp: sampler) -> vec4f {
     assert_eq!(kinds(0), [Texture, TextureUnfilterable]);
     assert_eq!(kinds(1), [TextureUnfilterable, Texture]);
 }
+
+#[test]
+fn workgroup_arrays_are_static_kernel_storage() {
+    let translation = crate::translate_metal(
+        "var<workgroup> tile: array<u32, 64>;
+         @compute @workgroup_size(64) fn reduce(@builtin(local_invocation_index) i: u32) {
+             tile[i] = i;
+             workgroupBarrier();
+         }",
+        &[],
+    )
+    .unwrap();
+    let source = &translation.sources[0];
+    let (signature, body) = source
+        .split_once("kernel void ")
+        .unwrap()
+        .1
+        .split_once(") {")
+        .unwrap();
+    assert!(!signature.contains("threadgroup "), "{source}");
+    assert!(body.contains("threadgroup ") && body.contains("threadgroup_barrier"));
+}
