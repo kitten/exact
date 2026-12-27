@@ -6,7 +6,7 @@ pub(super) fn prepare_compute_pipeline(
     frame: &Frame,
     d: &ComputePipelineDesc,
     variant: &BakedMetalVariant,
-    libraries: &[Obj<dyn MTLLibrary>],
+    libraries: &StageLibraries,
     program: Option<&PageMesh>,
     minimums: validate::BindingSizes,
 ) -> Result<ComputeState, String> {
@@ -21,10 +21,8 @@ pub(super) fn prepare_compute_pipeline(
     let held = variant
         .stage(selected, Stages::Compute)
         .ok_or("missing Metal compute stage map")?;
-    let (slots, library) = (held.slots, &libraries[held.library]);
-    let function = library
-        .newFunctionWithName(&*ffi::shader_name(&slots.entry_msl)?)
-        .ok_or("missing compute function in Metal library")?;
+    let (slots, library) = (held.slots, &libraries.raw[held.library]);
+    let function = ffi::stage_function(library, &slots.entry_msl, &libraries.constants)?;
     let state = ffi::compute_pipeline(device, &function)?;
     let [wx, wy, wz] = slots.workgroup_size;
     let total = u64::from(wx)

@@ -496,7 +496,7 @@ fn prepare_pipeline(
     frame: &Frame,
     d: &PipelineDesc,
     variant: &BakedMetalVariant,
-    libraries: &[Obj<dyn MTLLibrary>],
+    libraries: &StageLibraries,
     minimums: validate::BindingSizes,
     count: &mut MetalCounters,
 ) -> Result<PreparedPipeline, String> {
@@ -511,16 +511,14 @@ fn prepare_pipeline(
         let held = variant
             .stage(arena(frame, range)?, stage)
             .ok_or("missing Metal stage map")?;
-        let (slots, library) = (held.slots, &libraries[held.library]);
+        let (slots, library) = (held.slots, &libraries.raw[held.library]);
         if stage == Stages::Vertex && slots.vertex_buffer_slots.len() != d.vertices.len() {
             return Err(
                 "Metal vertex slot map differs from the baked layout; fix: rebake the variant"
                     .into(),
             );
         }
-        let function = library
-            .newFunctionWithName(&*ffi::shader_name(&slots.entry_msl)?)
-            .ok_or("missing function in Metal library")?;
+        let function = ffi::stage_function(library, &slots.entry_msl, &libraries.constants)?;
         if stage == Stages::Vertex {
             desc.setVertexFunction(Some(&function));
         } else {

@@ -76,7 +76,11 @@ pub use window::{Session, ShownAs, UNSEEN_CAUSES, WINDOW_FORMAT, WindowLayer};
 type Obj<T> = Retained<ProtocolObject<T>>;
 type Encoder = ProtocolObject<dyn MTLRenderCommandEncoder>;
 /// Each registered entry with one library for each of its stages, in the stages' order.
-type Libraries = BTreeMap<(ShaderKey, [u8; 32]), (BakedMetalVariant, Vec<Obj<dyn MTLLibrary>>)>;
+struct StageLibraries {
+    raw: Vec<Obj<dyn MTLLibrary>>,
+    constants: PipelineConstants,
+}
+type Libraries = BTreeMap<(ShaderKey, [u8; 32]), (BakedMetalVariant, StageLibraries)>;
 const SOURCE_SHADER_REFUSAL: &str =
     "WGSL shader refused on native executor; fix: run exact-gpu-bake";
 
@@ -357,6 +361,28 @@ impl MetalDevice {
             .map(|(_, (variant, _))| &variant.reflection)
     }
     pub fn register_shaders(&mut self, variants: Vec<BakedMetalVariant>) -> Result<(), String> {
+        self.install(variants, PipelineConstants::default())
+    }
+
+    /// Register another pipeline configuration of a validated native bake.
+    /// Use constants.key(original_key) in the frame.
+    pub fn register_specialized(
+        &mut self,
+        variants: Vec<BakedMetalVariant>,
+        constants: PipelineConstants,
+    ) -> Result<(), String> {
+        let variants = variants
+            .into_iter()
+            .map(|v| v.specialized(&constants))
+            .collect::<Result<_, _>>()?;
+        self.install(variants, constants)
+    }
+
+    fn install(
+        &mut self,
+        variants: Vec<BakedMetalVariant>,
+        constants: PipelineConstants,
+    ) -> Result<(), String> {
         let registered = ffi::native("register shaders", || -> Result<_, String> {
             let mut reflections = BTreeMap::new();
             for v in &variants {
@@ -384,7 +410,13 @@ impl MetalDevice {
                             .map_err(|e| ffi::error_text(Some(&e)))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                registered.push((v, libraries));
+                registered.push((
+                    v,
+                    StageLibraries {
+                        raw: libraries,
+                        constants: constants.clone(),
+                    },
+                ));
             }
             Ok(registered)
         })??;
@@ -617,7 +649,9 @@ impl MetalDevice {
             next.page_mesh = self.page_mesh;
             next.set_independent_compute(self.auxiliary_entries);
             next.completion = self.completion;
-            next.register_shaders(self.shaders.values().map(|(v, _)| v.clone()).collect())?;
+            for (v, libraries) in self.shaders.values() {
+                next.install(vec![v.clone()], libraries.constants.clone())?;
+            }
             self.table.reset(generation);
             let identity = next.adapter_identity();
             next.table = std::mem::replace(&mut self.table, next.table).with_adapter(identity);
