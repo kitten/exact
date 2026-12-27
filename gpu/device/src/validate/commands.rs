@@ -196,6 +196,7 @@ impl<'a> Validator<'a> {
         require(
             d.targets.iter().all(|t| {
                 t.format != Format::Depth32Float
+                    && !t.format.is_atomic_image()
                     && !t.format.is_compressed()
                     && t.write_mask & !15 == 0
             }),

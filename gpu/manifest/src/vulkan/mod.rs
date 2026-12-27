@@ -25,6 +25,10 @@ pub fn spirv_uses_int64(words: &[u32]) -> bool {
     uses_capability(words, |c| matches!(*c, 11 | 12))
 }
 
+pub fn spirv_uses_image_atomic64(words: &[u32]) -> bool {
+    uses_capability(words, |c| *c == 5016)
+}
+
 pub fn spirv_uses_subgroups(words: &[u32]) -> bool {
     uses_capability(words, |c| SUBGROUP_CAPABILITIES.contains(c))
 }
@@ -116,7 +120,7 @@ fn instructions(words: &[u32], entry: &ShaderEntryReflection) -> Result<(), Stri
             17 if !operands.first().is_some_and(|c| {
                 CAPABILITIES.contains(c)
                     || (entry.stage == Stages::Compute
-                        && (SUBGROUP_CAPABILITIES.contains(c) || matches!(*c, 11 | 12)))
+                        && (SUBGROUP_CAPABILITIES.contains(c) || matches!(*c, 11 | 12 | 5016)))
             }) =>
             {
                 return malformed("capability");

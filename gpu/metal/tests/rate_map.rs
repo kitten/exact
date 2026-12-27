@@ -47,10 +47,7 @@ fn rasterization_rate_map_pass() {
                 reads: vec![],
             }),
             EndRenderPass,
-            ReadTexture {
-                texture,
-                into: 1,
-            },
+            ReadTexture { texture, into: 1 },
         ],
     };
     let replies = support::replay(&mut device, &[frame]);

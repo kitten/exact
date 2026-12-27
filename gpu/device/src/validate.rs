@@ -657,6 +657,7 @@ impl<'a> Validator<'a> {
                 self.pass_extent = None;
                 self.pass_reads.clear();
             }
+            #[cfg(not(target_arch = "wasm32"))]
             CopyBlockRegion {
                 source,
                 offset,

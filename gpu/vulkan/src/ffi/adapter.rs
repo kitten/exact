@@ -3,9 +3,8 @@ use crate::profile::{Features, Path, Profile};
 use exact_gpu_device::{Capabilities, Capability};
 
 impl VulkanAdapter {
-    /// Whether compute visibility can reduce packed depth and ID in one buffer atomic.
-    pub fn supports_buffer_atomic64(&self) -> bool {
-        self.adapter.atomic64
+    pub fn visibility_reduction(&self) -> crate::VisibilityReduction {
+        self.adapter.visibility
     }
 
     /// The capabilities this selected physical device supports.
@@ -24,7 +23,7 @@ pub(super) struct Adapter {
     pub driver_id: Option<vk::DriverId>,
     pub profile: Profile,
     pub rate_2x2: bool,
-    pub atomic64: bool,
+    pub visibility: crate::VisibilityReduction,
     pub sampled_indexing: bool,
     pub extended_storage: bool,
     pub max_buffer_size: u64,
@@ -112,6 +111,10 @@ impl Adapter {
             let mut rate = vk::PhysicalDeviceFragmentShadingRateFeaturesKHR::default();
             if api >= vk::API_VERSION_1_2 && has(khr::fragment_shading_rate::NAME) {
                 query = query.push_next(&mut rate);
+            }
+            let mut image_atomic64 = vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT::default();
+            if has(ext::shader_image_atomic_int64::NAME) {
+                query = query.push_next(&mut image_atomic64);
             }
             let mut atomic64 = vk::PhysicalDeviceShaderAtomicInt64Features::default();
             if api >= vk::API_VERSION_1_2 || has(khr::shader_atomic_int64::NAME) {
@@ -219,6 +222,20 @@ impl Adapter {
                     present_fences = true;
                 }
             }
+            let image = image_atomic64.shader_image_int64_atomics != 0;
+            let format = if image {
+                driver
+                    .get_physical_device_format_properties(physical, vk::Format::R64_UINT)
+                    .optimal_tiling_features
+            } else {
+                vk::FormatFeatureFlags::empty()
+            };
+            let visibility = crate::VisibilityReduction::select(
+                features.core.shader_int64 != 0,
+                atomic64.shader_buffer_int64_atomics != 0,
+                image,
+                format,
+            );
             Ok(Self {
                 physical,
                 family,
@@ -227,8 +244,7 @@ impl Adapter {
                 profile,
                 rate_2x2: rate.pipeline_fragment_shading_rate != 0
                     && rate::supports_2x2(instance, physical),
-                atomic64: features.core.shader_int64 != 0
-                    && atomic64.shader_buffer_int64_atomics != 0,
+                visibility,
                 extended_storage: features.core.shader_storage_image_extended_formats != 0,
                 sampled_indexing: indexing.shader_sampled_image_array_non_uniform_indexing != 0
                     && features.core.shader_sampled_image_array_dynamic_indexing != 0,
@@ -282,9 +298,14 @@ impl Adapter {
         if enable_rate {
             extensions.push(khr::fragment_shading_rate::NAME.as_ptr());
         }
+        let mut image_atomic64 = vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT::default()
+            .shader_image_int64_atomics(true);
+        if self.visibility.supports_image_atomic64() {
+            extensions.push(ext::shader_image_atomic_int64::NAME.as_ptr());
+        }
         let mut atomic64 = vk::PhysicalDeviceShaderAtomicInt64Features::default()
             .shader_buffer_int64_atomics(true);
-        if self.atomic64 && p.api_version < vk::API_VERSION_1_2 {
+        if self.visibility.supports_buffer_atomic64() && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(khr::shader_atomic_int64::NAME.as_ptr());
         }
         let program = instance
@@ -320,7 +341,7 @@ impl Adapter {
             }
         }
         let features = vk::PhysicalDeviceFeatures::default()
-            .shader_int64(self.atomic64)
+            .shader_int64(self.visibility.supports_buffer_atomic64())
             .robust_buffer_access(true)
             .shader_sampled_image_array_dynamic_indexing(self.sampled_indexing)
             .shader_storage_image_extended_formats(self.extended_storage)
@@ -358,7 +379,10 @@ impl Adapter {
         if enable_rate {
             info = info.push_next(&mut rate);
         }
-        if self.atomic64 {
+        if self.visibility.supports_image_atomic64() {
+            info = info.push_next(&mut image_atomic64);
+        }
+        if self.visibility.supports_buffer_atomic64() {
             info = info.push_next(&mut atomic64);
         }
         if program.is_some() {

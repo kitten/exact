@@ -748,7 +748,17 @@ impl MetalDevice {
                     }
                     scan.has_create = true;
                 }
+                Command::CreateBindGroupLayout(_, entries)
+                    if entries
+                        .iter()
+                        .any(|b| b.kind == BindingKind::StorageTextureAtomicR64Uint) =>
+                {
+                    return Err(refuse(i, "64-bit image atomics require Vulkan"));
+                }
                 Command::CreateTexture(h, d) | Command::CreateMipTexture(h, d, _) => {
+                    if d.format.is_atomic_image() {
+                        return Err(refuse(i, "R64Uint requires Vulkan"));
+                    }
                     let limit = if d.shape() == TextureShape::Volume {
                         2048
                     } else {
