@@ -13,7 +13,7 @@ use objc2_metal::{
     MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily,
 };
 
-const CAPABILITIES: [(&str, Capabilities); 12] = [
+const CAPABILITIES: [(&str, Capabilities); 13] = [
     (
         "IndirectFirstInstance",
         Capabilities::INDIRECT_FIRST_INSTANCE,
@@ -37,6 +37,7 @@ const CAPABILITIES: [(&str, Capabilities); 12] = [
     ("TimestampQueries", Capabilities::TIMESTAMP_QUERIES),
     ("FramebufferFetch", Capabilities::FRAMEBUFFER_FETCH),
     ("BaseInstance", Capabilities::BASE_INSTANCE),
+    ("ComputeSubgroups", Capabilities::COMPUTE_SUBGROUPS),
     ("SampleCountTwo", Capabilities::SAMPLE_COUNT_TWO),
 ];
 
@@ -95,6 +96,7 @@ fn the_device_grants_what_it_reports() {
     let expected = |caps: Capabilities| match caps {
         Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::BASE_INSTANCE => Some(base),
         Capabilities::SAMPLE_COUNT_TWO => Some(samples.contains(&2)),
+        Capabilities::COMPUTE_SUBGROUPS => Some(has("Apple7") || has("Mac2") || has("Metal3")),
         Capabilities::SHADER_F16 => Some(has("Apple1") || has("Mac2")),
         Capabilities::TRANSIENT_ATTACHMENTS => Some(has("Apple1")),
         Capabilities::TEXTURE_COMPRESSION_ASTC => Some(has("Apple2")),
@@ -106,9 +108,11 @@ fn the_device_grants_what_it_reports() {
     for (name, caps) in CAPABILITIES {
         let got = MetalDevice::new(caps);
         let reported = expected(caps);
-        // The executor's own restriction: on the Simulator it grants no
-        // memoryless storage, whose device reports an Apple family.
-        let simulator = caps == Capabilities::TRANSIENT_ATTACHMENTS && cfg!(target_env = "sim");
+        let simulator = cfg!(target_env = "sim")
+            && matches!(
+                caps,
+                Capabilities::TRANSIENT_ATTACHMENTS | Capabilities::COMPUTE_SUBGROUPS
+            );
         let wanted = reported.unwrap_or(false) && !simulator;
         let by = match (reported, simulator) {
             (None, _) => "by the executor, which never grants it",
