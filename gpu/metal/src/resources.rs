@@ -397,32 +397,13 @@ impl MetalDevice {
                 }
                 Command::CreateComputePipeline(_, d) => {
                     let shader_key = *r.shader(d.shader.index);
-                    let empty_layouts = vertex_layouts_digest(&[]);
-                    let entry = self
-                        .shaders
-                        .get(&(shader_key, empty_layouts))
-                        .or_else(|| {
-                            self.shaders
-                                .range((shader_key, [0; 32])..=(shader_key, [255; 32]))
-                                .next()
-                                .map(|(_, v)| v)
-                        })
-                        .ok_or_else(|| {
-                            fail(format!(
-                                "missing Metal compute variant {shader_key:?}; fix: bake this compute shader"
-                            ))
-                        })?;
-                    self.count.pipelines_created(1);
-                    let prepared = compute::prepare_compute_pipeline(
-                        &self.raw,
-                        frame,
-                        d,
-                        &entry.0,
-                        &entry.1,
-                        self.mesh_programs,
-                        compute_minimums.remove(&id).unwrap_or_default(),
-                    )
-                    .map_err(fail)?;
+                    let prepared = self
+                        .prepare_compute_pipeline(
+                            shader_key,
+                            arena(frame, d.entry).map_err(fail)?,
+                            compute_minimums.remove(&id).unwrap_or_default(),
+                        )
+                        .map_err(fail)?;
                     Object::ComputePipeline(Box::new(prepared))
                 }
                 _ => continue,
