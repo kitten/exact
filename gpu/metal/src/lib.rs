@@ -142,7 +142,7 @@ type CheckedFrame = (
     FrameScan,
 );
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct FrameScan {
     has_create: bool,
     has_gpu_work: bool,
@@ -660,6 +660,62 @@ impl MetalDevice {
             *self = next;
             Ok(())
         })?
+    }
+    /// Validate once and reuse the frame scan while the resource set is fixed.
+    pub fn prepare(&mut self, frame: Frame) -> Result<CommandTemplate<'_, Self>, Refusal> {
+        let (_, _, _, scan) = self.check(&frame)?;
+        CommandTemplate::checked(self, frame, move |device, id, frame| {
+            let result = if device.lost {
+                Err(Refusal {
+                    command_index: 0,
+                    reason: "device lost; fix: recover and rebuild resources".into(),
+                })
+            } else {
+                Ok((
+                    device.table.unchanged(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                    scan.clone(),
+                ))
+            };
+            device.submit_checked(id, frame, result);
+        })
+    }
+    fn submit_checked(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        checked: Result<CheckedFrame, Refusal>,
+    ) {
+        #[cfg(debug_assertions)]
+        let before = self.count;
+        #[cfg(debug_assertions)]
+        {
+            self.frame_record = MetalFrameRecord::default();
+        }
+        let cleanup = ffi::Cleanup::default();
+        let mut inspection = None;
+        let outcome = checked.and_then(|changes| {
+            ffi::native("submit", || {
+                self.run(id, frame, changes, &cleanup, &mut inspection)
+            })
+            .map_err(|reason| Refusal {
+                command_index: 0,
+                reason,
+            })?
+        });
+        if let (Some(inspected), Err(refusal)) = (inspection, &outcome) {
+            self.fault(inspected, refusal.reason.clone());
+        }
+        self.submit_outcome(id, cleanup.into_inner(), outcome);
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+        if self.seed == tests::Seed::EagerPollDeadline && self.has_pending_work() {
+            let _ = self.poll_deadline();
+        }
+        #[cfg(debug_assertions)]
+        {
+            self.frame_record.calls = self.count.since(before);
+        }
     }
     fn check(&self, frame: &Frame) -> Result<CheckedFrame, Refusal> {
         let scan = match self.preflight(frame) {
@@ -1236,35 +1292,7 @@ impl Device for MetalDevice {
         false
     }
     fn submit(&mut self, id: SubmissionId, frame: &Frame) {
-        #[cfg(debug_assertions)]
-        let before = self.count;
-        #[cfg(debug_assertions)]
-        {
-            self.frame_record = MetalFrameRecord::default();
-        }
-        let cleanup = ffi::Cleanup::default();
-        let mut inspection = None;
-        let outcome = self.check(frame).and_then(|changes| {
-            ffi::native("submit", || {
-                self.run(id, frame, changes, &cleanup, &mut inspection)
-            })
-            .map_err(|reason| Refusal {
-                command_index: 0,
-                reason,
-            })?
-        });
-        if let (Some(inspected), Err(refusal)) = (inspection, &outcome) {
-            self.fault(inspected, refusal.reason.clone());
-        }
-        self.submit_outcome(id, cleanup.into_inner(), outcome);
-        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
-        if self.seed == tests::Seed::EagerPollDeadline && self.has_pending_work() {
-            let _ = self.poll_deadline();
-        }
-        #[cfg(debug_assertions)]
-        {
-            self.frame_record.calls = self.count.since(before);
-        }
+        self.submit_checked(id, frame, self.check(frame));
     }
     fn poll(&mut self) -> Vec<Reply> {
         let mut inspection = None;

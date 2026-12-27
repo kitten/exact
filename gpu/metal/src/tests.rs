@@ -766,3 +766,26 @@ fn mapped_upload_keeps_its_allocation_and_row_padding() {
         [9, 9, 9, 9, 1, 2, 9, 9, 3, 4, 9, 9, 9, 9, 9, 9]
     );
 }
+
+#[test]
+fn prepared_upload_replays_with_distinct_submissions() {
+    let mut d = device();
+    assert!(d.prepare(upload(1)).is_err());
+    assert!(d.prepare(frame(vec![create(1)])).is_err());
+    commit(&mut d, 1, &frame(vec![create(1)]));
+    let mut template = d.prepare(upload(1)).unwrap();
+    for id in [2, 3] {
+        template.replay(SubmissionId(id));
+        let replies = template.poll();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].submission, SubmissionId(id));
+        assert_eq!(replies[0].body, ReplyBody::Committed);
+    }
+    let work = template.into_frame();
+    commit(
+        &mut d,
+        4,
+        &frame(vec![Command::Destroy(Kind::Buffer, Handle::new(1, 1))]),
+    );
+    assert!(d.prepare(work).is_err());
+}

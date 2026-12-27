@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 mod lifecycle;
 mod pacing;
+mod record;
+pub use record::*;
 mod shader;
 mod types;
 mod validate;
