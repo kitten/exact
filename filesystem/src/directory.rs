@@ -86,11 +86,25 @@ impl Directory {
         #[cfg(not(target_os = "linux"))]
         const ANCESTOR: i32 = libc::O_RDONLY;
         let access = |ancestor| if ancestor { ANCESTOR } else { libc::O_RDONLY };
+        // A sandbox may allow searching ancestors without opening them for reading.
+        // Open the configured base without following symlinks in any component.
+        #[cfg(target_os = "macos")]
+        let (base, flags) = {
+            let base = std::env::var_os("EXACT_FILESYSTEM_ROOT").unwrap_or_else(|| "/".into());
+            parts = Path::new(path.as_ref())
+                .strip_prefix(&base)
+                .map_err(|_| refuse("outside filesystem root"))?
+                .components()
+                .peekable();
+            (base, libc::O_NOFOLLOW_ANY)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (base, flags) = ("/", 0);
         let mut dir = Self(
             OpenOptions::new()
                 .read(true)
-                .custom_flags(access(parts.peek().is_some()) | libc::O_DIRECTORY)
-                .open("/")?,
+                .custom_flags(access(parts.peek().is_some()) | libc::O_DIRECTORY | flags)
+                .open(base)?,
         );
         while let Some(part) = parts.next() {
             let Component::Normal(part) = part else {
