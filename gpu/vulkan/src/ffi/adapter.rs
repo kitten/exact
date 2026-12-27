@@ -23,6 +23,7 @@ pub(super) struct Adapter {
     pub properties: vk::PhysicalDeviceProperties,
     pub driver_id: Option<vk::DriverId>,
     pub profile: Profile,
+    pub rate_2x2: bool,
     pub atomic64: bool,
     pub sampled_indexing: bool,
     pub extended_storage: bool,
@@ -108,6 +109,10 @@ impl Adapter {
             let mut maintenance1 = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
             let mut features = Features::default();
             let mut query = vk::PhysicalDeviceFeatures2::default();
+            let mut rate = vk::PhysicalDeviceFragmentShadingRateFeaturesKHR::default();
+            if api >= vk::API_VERSION_1_2 && has(khr::fragment_shading_rate::NAME) {
+                query = query.push_next(&mut rate);
+            }
             let mut atomic64 = vk::PhysicalDeviceShaderAtomicInt64Features::default();
             if api >= vk::API_VERSION_1_2 || has(khr::shader_atomic_int64::NAME) {
                 query = query.push_next(&mut atomic64);
@@ -220,6 +225,8 @@ impl Adapter {
                 properties,
                 driver_id: (about.driver_id.as_raw() != 0).then_some(about.driver_id),
                 profile,
+                rate_2x2: rate.pipeline_fragment_shading_rate != 0
+                    && rate::supports_2x2(instance, physical),
                 atomic64: features.core.shader_int64 != 0
                     && atomic64.shader_buffer_int64_atomics != 0,
                 extended_storage: features.core.shader_storage_image_extended_formats != 0,
@@ -269,6 +276,12 @@ impl Adapter {
             .storage_buffer16_bit_access(true)
             .uniform_and_storage_buffer16_bit_access(true);
         let mut extensions = p.extensions::<M>();
+        let enable_rate = self.rate_2x2 && instance.rate_entry.is_some();
+        let mut rate = vk::PhysicalDeviceFragmentShadingRateFeaturesKHR::default()
+            .pipeline_fragment_shading_rate(true);
+        if enable_rate {
+            extensions.push(khr::fragment_shading_rate::NAME.as_ptr());
+        }
         let mut atomic64 = vk::PhysicalDeviceShaderAtomicInt64Features::default()
             .shader_buffer_int64_atomics(true);
         if self.atomic64 && p.api_version < vk::API_VERSION_1_2 {
@@ -342,6 +355,9 @@ impl Adapter {
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
             .enabled_features(&features);
+        if enable_rate {
+            info = info.push_next(&mut rate);
+        }
         if self.atomic64 {
             info = info.push_next(&mut atomic64);
         }
