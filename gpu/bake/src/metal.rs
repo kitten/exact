@@ -115,7 +115,7 @@ pub(super) fn translate(
             binding_array: Restrict,
         },
         zero_initialize_workgroup_memory: true,
-        force_loop_bounding: true,
+        force_loop_bounding: !crate::passes::bounded(&shader.module),
         emit_int_div_checks: true,
         ..Default::default()
     };
@@ -139,6 +139,13 @@ pub(super) fn translate(
             }
         };
         let is_compute = stage.stage == Stages::Compute;
+        let scratch = crate::passes::scratch(shader, index);
+        options.zero_initialize_workgroup_memory = !scratch.initialized;
+        options.bounds_check_policies.index = if is_compute && scratch.indices_safe {
+            naga::proc::BoundsCheckPolicy::Unchecked
+        } else {
+            Restrict
+        };
         let pipeline = msl::PipelineOptions {
             entry_point: Some((selected, stage.entry_wgsl.clone())),
             vertex_pulling_transform: !is_compute && !mappings.is_empty(),
