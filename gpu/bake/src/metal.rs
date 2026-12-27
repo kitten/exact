@@ -112,19 +112,16 @@ pub(super) fn translate(
         ..Default::default()
     };
     let mut stages = Vec::with_capacity(entries.len());
-    for (i, entry) in entries
+    let mut sources = Vec::with_capacity(entries.len());
+    for (index, entry) in entries
         .iter()
         .enumerate()
         .filter(|(_, e)| serves(e, layouts))
     {
-        let (stage, resources) = stage_slots(shader, i, entry, &mappings)?;
+        let (mut stage, resources) = stage_slots(shader, index, entry, &mappings)?;
         options
             .per_entry_point_map
             .insert(entry.name.clone(), resources);
-        stages.push(stage);
-    }
-    let mut sources = Vec::with_capacity(stages.len());
-    for stage in &mut stages {
         let selected = match stage.stage {
             Stages::Vertex => naga::ShaderStage::Vertex,
             Stages::Fragment => naga::ShaderStage::Fragment,
@@ -150,10 +147,6 @@ pub(super) fn translate(
             .map_err(|_| format!("{}: one translated entry", stage.entry_wgsl))?;
         stage.entry_msl = name.map_err(|e| format!("{}: {e}", stage.entry_wgsl))?;
         let msl = if is_compute {
-            let index = entries
-                .iter()
-                .position(|e| e.name == stage.entry_wgsl)
-                .unwrap();
             let usage = shader.info.get_entry_point(index);
             let count = shader
                 .module
@@ -165,6 +158,8 @@ pub(super) fn translate(
         } else {
             msl
         };
+        crate::inspect::metal(shader, index, &msl)?;
+        stages.push(stage);
         sources.push(msl);
     }
     Ok((sources, stages))

@@ -10,6 +10,7 @@ pub use rewrite::{
 };
 
 mod compiler;
+mod inspect;
 mod metal;
 pub use metal::{MetalTranslation, bake_metal, translate_metal};
 

@@ -166,6 +166,7 @@ fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String> {
         let mut words = spv::write_vec(&shader.module, &shader.info, &options, Some(&pipeline))
             .map_err(|e| format!("Vulkan shader translation of {}: {e}", entry.name))?;
         coordinate_one::match_coordinate_type(&mut words);
+        crate::inspect::spirv(shader, modules.len(), &words)?;
         modules.push(words);
     }
     Ok(modules)
