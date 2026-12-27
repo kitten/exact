@@ -102,6 +102,7 @@ counters!(
     command_buffers_created,
     command_buffers_committed,
     encoders_opened,
+    clamp_dispatches,
     draws,
     bind_group_lookups,
     pipeline_sets,

@@ -928,7 +928,7 @@ fn indexed_indirect_multiple_draws_switching_index_slices_in_one_pass() {
     let Some(caps) = indirect_caps() else {
         return;
     };
-    // One pass, two SetIndexBuffer slices + three DrawIndexedIndirect draws:
+    // Two index slices, with the middle argument repeated across batches.
     //   draw 0: slice [0..6) (3 u16 indices, green), args (3, 1, 0, 0, 0) -> draws green
     //   draw 1: slice [0..6) (3 u16 indices), args (3, 1, 3, 0, 0) -> OOB, dropped (no red)
     //   draw 2: slice [6..12) (3 u16 indices at offset 6, red), args (3, 1, 0, 0, 0) -> draws red!
@@ -973,6 +973,19 @@ fn indexed_indirect_multiple_draws_switching_index_slices_in_one_pass() {
             Command::DrawIndexedIndirect(ind_buf, 40),
         ],
     );
+    // Cross the inline parameter limit without growing the source buffer.
+    frame.commands.splice(
+        draw_pos + 2..draw_pos + 2,
+        std::iter::repeat_n(Command::DrawIndexedIndirect(ind_buf, 20), 257),
+    );
+    #[cfg(debug_assertions)]
+    {
+        let rec = bake(std::slice::from_ref(&frame));
+        let mut device = MetalDevice::new(caps).unwrap();
+        device.register_shaders(rec.metal_variants).unwrap();
+        replay(&mut device, &rec.frames);
+        assert_eq!(device.counters().clamp_dispatches, 2);
+    }
     let pixels = &parity_with_caps(&[frame], caps)[0];
     assert!(count_color(pixels, [0, 255, 0, 255]) > 500, "draw 0 green");
     assert!(

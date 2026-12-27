@@ -10,8 +10,9 @@ const CLAMP_METALLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clamp_in
 const CLAMP_FUNCTION: &str = "exact_clamp_indexed_indirect";
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct ClampParams {
+    src_offset: u64,
     dst_index: u32,
     max_indices: u32,
 }
@@ -165,28 +166,43 @@ pub(super) fn prepare_pass(
     enc.setComputePipelineState(&pipeline);
     ffi::compute_set_buffer(&enc, 1, dst, base_offset);
 
-    let mut max_indices: u32 = 0;
-    let mut k: u32 = 0;
-    for c in commands {
-        match c {
+    // One thread per record. Keep each run within Metal's inline byte limit.
+    const LIMIT: usize = 4096 / size_of::<ClampParams>();
+    let mut batch = [ClampParams::default(); LIMIT];
+    let capacity = LIMIT.min(pipeline.maxTotalThreadsPerThreadgroup());
+    let mut max_indices = 0;
+    let mut draws = commands
+        .iter()
+        .filter_map(|c| match c {
             Command::SetIndexBuffer(_, format, _, size) => {
                 max_indices = (*size / index_bytes(*format)).min(u32::MAX as u64) as u32;
+                None
             }
-            Command::DrawIndexedIndirect(h, o) => {
-                let src = r.buffer(h.index);
-                ffi::compute_set_buffer(&enc, 0, src, *o as usize);
-                let params = ClampParams {
-                    dst_index: k,
-                    max_indices,
-                };
-                ffi::compute_set_bytes(&enc, 2, &params);
-                ffi::dispatch(&enc, [1, 1, 1], [1, 1, 1]);
-                k += 1;
-            }
-            _ => {}
+            Command::DrawIndexedIndirect(h, offset) => Some((h.index, *offset, max_indices)),
+            _ => None,
+        })
+        .enumerate()
+        .peekable();
+    while let Some(&(_, (source, ..))) = draws.peek() {
+        let mut len = 0;
+        while len < capacity
+            && let Some((index, (_, src_offset, max_indices))) =
+                draws.next_if(|(_, (buffer, ..))| *buffer == source)
+        {
+            batch[len] = ClampParams {
+                src_offset,
+                dst_index: index
+                    .try_into()
+                    .map_err(|_| "Metal indirect draw count overflow")?,
+                max_indices,
+            };
+            len += 1;
         }
+        ffi::compute_set_buffer(&enc, 0, r.buffer(source), 0);
+        ffi::compute_set_bytes(&enc, 2, &batch[..len]);
+        device.count.clamp_dispatches(1);
+        ffi::dispatch(&enc, [1, 1, 1], [len as u32, 1, 1]);
     }
-    debug_assert_eq!(k as usize, draw_count);
     enc.end();
     Ok(Some((buf_index, base_offset, draw_count)))
 }
