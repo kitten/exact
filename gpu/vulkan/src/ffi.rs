@@ -357,6 +357,8 @@ pub(super) struct Context {
     memory: RefCell<Option<MemoryPools>>,
     extensions: Extensions,
     pub profile: Profile,
+    pub sampled_indexing: bool,
+    pub extended_storage: bool,
     pub properties: vk::PhysicalDeviceProperties,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
@@ -555,6 +557,8 @@ impl Context {
             native_loss: Default::default(),
             physical: a.physical,
             profile: a.profile,
+            sampled_indexing: a.sampled_indexing,
+            extended_storage: a.extended_storage,
             properties: a.properties,
             max_buffer_size: a.max_buffer_size,
             #[cfg(all(test, feature = "corpus"))]

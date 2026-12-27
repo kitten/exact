@@ -488,6 +488,9 @@ impl WgpuDevice {
                                     ),
                                 })
                             }
+                            BindingResource::TextureHeap(_) => {
+                                unreachable!("native texture heap refused by check_limits")
+                            }
                             BindingResource::Texture(h) => {
                                 wgpu::BindingResource::TextureView(&self.resources.views[&h.index])
                             }
@@ -572,6 +575,7 @@ impl WgpuDevice {
                 let (texture, desc) = &self.resources.textures[&h.index];
                 self.copy_out(texture, desc, *id, index);
             }
+            CopyBlocks { .. } => unreachable!("native block copy refused by check_limits"),
             CopyTexture {
                 source,
                 region: r,

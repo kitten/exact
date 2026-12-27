@@ -333,7 +333,11 @@ impl GroupLayout {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(e.binding)
                     .descriptor_type(cv::binding(e.kind))
-                    .descriptor_count(1)
+                    .descriptor_count(if e.kind == BindingKind::TextureHeap {
+                        4
+                    } else {
+                        1
+                    })
                     .stage_flags(cv::stages(e.visibility))
             })
             .collect();
@@ -418,12 +422,36 @@ impl Group {
                     }
                     ffi::Descriptor::Buffer(info)
                 }
+                BindingResource::TextureHeap(views) => {
+                    *counts.entry(descriptor_type.as_raw()).or_insert(0) += 3;
+                    ffi::Descriptor::Heap(views.map(|h| {
+                        let view = r.view(h.index);
+                        images.push(SampledImage {
+                            texture: view.texture_index,
+                            base_mip: view.base_mip,
+                            mip_count: view.mip_count,
+                            storage: false,
+                            stages,
+                            #[cfg(test)]
+                            format: view.desc.format,
+                            #[cfg(all(test, feature = "surface-tests"))]
+                            _retained: (cx.trace.borrow().seed == crate::trace::Seed::RetainView)
+                                .then(|| view.clone()),
+                        });
+                        vk::DescriptorImageInfo::default()
+                            .image_view(view.sampled.as_ref().expect("validated image view").raw)
+                            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    }))
+                }
                 BindingResource::Texture(h) => {
                     let view = r.view(h.index);
                     let storage = matches!(
                         kind,
                         BindingKind::StorageTextureWriteRgba16Float
                             | BindingKind::StorageTextureWriteR32Float
+                            | BindingKind::StorageTextureWriteR32Uint
+                            | BindingKind::StorageTextureWriteRg16Float
+                            | BindingKind::StorageTextureWriteR8Unorm
                             | BindingKind::StorageTextureWriteRgba8Unorm
                     );
                     let image_layout = if storage {

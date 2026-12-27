@@ -686,6 +686,16 @@ impl MetalDevice {
                     scan.has_create = true;
                 }
                 Command::CreateBindGroup(_, _, entries) => {
+                    if entries
+                        .iter()
+                        .any(|e| matches!(e.resource, BindingResource::TextureHeap(_)))
+                        && self.raw.argumentBuffersSupport() != MTLArgumentBuffersTier::Tier2
+                    {
+                        return Err(refuse(
+                            i,
+                            "texture heaps require Metal Tier 2 argument buffers",
+                        ));
+                    }
                     if entries.iter().any(|entry| {
                         matches!(entry.resource, BindingResource::Buffer(_, offset, _) if offset % 256 != 0)
                     }) {
@@ -750,6 +760,7 @@ impl MetalDevice {
                 Command::WriteTexture(..)
                 | Command::WriteTextureMip(..)
                 | Command::ReadTexture { .. }
+                | Command::CopyBlocks { .. }
                 | Command::CopyTexture { .. } => {
                     scan.has_gpu_work = true;
                 }

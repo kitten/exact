@@ -210,11 +210,11 @@ fn stage_slots(
             buffer: None,
             texture: None,
             sampler: None,
-            binding_array_size: None,
+            binding_array_size: (b.kind == BindingKind::TextureHeap).then_some(4),
         };
         use BindingKind::*;
         match b.kind {
-            Uniform | StorageRead | StorageReadWrite => {
+            Uniform | StorageRead | StorageReadWrite | TextureHeap => {
                 slot.buffer = Some(take_slot(&mut buffers, buffer_limit, "buffer")?);
                 target.buffer = slot.buffer;
             }
@@ -225,6 +225,9 @@ fn stage_slots(
             | TextureUint
             | StorageTextureWriteRgba16Float
             | StorageTextureWriteR32Float
+            | StorageTextureWriteR32Uint
+            | StorageTextureWriteRg16Float
+            | StorageTextureWriteR8Unorm
             | StorageTextureWriteRgba8Unorm => {
                 slot.texture = Some(take_slot(&mut textures, TEXTURE_LIMIT, "texture")?);
                 target.texture = slot.texture;

@@ -18,6 +18,8 @@ pub(super) struct Adapter {
     pub properties: vk::PhysicalDeviceProperties,
     pub driver_id: Option<vk::DriverId>,
     pub profile: Profile,
+    pub sampled_indexing: bool,
+    pub extended_storage: bool,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
     pub driver: vk::PhysicalDeviceDriverProperties<'static>,
@@ -100,6 +102,10 @@ impl Adapter {
             let mut maintenance1 = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
             let mut features = Features::default();
             let mut query = vk::PhysicalDeviceFeatures2::default();
+            let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default();
+            if api >= vk::API_VERSION_1_2 || has(ext::descriptor_indexing::NAME) {
+                query = query.push_next(&mut indexing);
+            }
             if api >= vk::API_VERSION_1_3 || has(khr::dynamic_rendering::NAME) {
                 query = query.push_next(&mut features.rendering);
             }
@@ -200,6 +206,9 @@ impl Adapter {
                 properties,
                 driver_id: (about.driver_id.as_raw() != 0).then_some(about.driver_id),
                 profile,
+                extended_storage: features.core.shader_storage_image_extended_formats != 0,
+                sampled_indexing: indexing.shader_sampled_image_array_non_uniform_indexing != 0
+                    && features.core.shader_sampled_image_array_dynamic_indexing != 0,
                 max_buffer_size,
                 present_fences,
                 #[cfg(all(test, feature = "surface-tests"))]
@@ -244,6 +253,11 @@ impl Adapter {
             .storage_buffer16_bit_access(true)
             .uniform_and_storage_buffer16_bit_access(true);
         let mut extensions = p.extensions::<M>();
+        let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default()
+            .shader_sampled_image_array_non_uniform_indexing(true);
+        if self.sampled_indexing && p.api_version < vk::API_VERSION_1_2 {
+            extensions.push(ext::descriptor_indexing::NAME.as_ptr());
+        }
         let enable_f16 = requested.has(Capability::ShaderF16);
         if enable_f16 && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(khr::shader_float16_int8::NAME.as_ptr());
@@ -259,6 +273,8 @@ impl Adapter {
         }
         let features = vk::PhysicalDeviceFeatures::default()
             .robust_buffer_access(true)
+            .shader_sampled_image_array_dynamic_indexing(self.sampled_indexing)
+            .shader_storage_image_extended_formats(self.extended_storage)
             .independent_blend(p.independent_blend)
             .draw_indirect_first_instance(p.indirect_first_instance)
             .sampler_anisotropy(p.sampler_anisotropy)
@@ -289,6 +305,9 @@ impl Adapter {
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
             .enabled_features(&features);
+        if self.sampled_indexing {
+            info = info.push_next(&mut indexing);
+        }
         // Vulkan 1.3 requires every device to support `robustImageAccess`.
         #[cfg(test)]
         if matched.features && p.api_version >= vk::API_VERSION_1_3 {

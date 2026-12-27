@@ -59,6 +59,7 @@ pub(super) struct TextureData {
 pub(super) enum Bound {
     Buffer(Obj<dyn MTLBuffer>, usize, u64),
     Texture(Obj<dyn MTLTexture>),
+    Heap([Obj<dyn MTLTexture>; 4], [MTLResourceID; 4]),
     Sampler(Obj<dyn MTLSamplerState>),
 }
 pub(super) struct Pipeline {
@@ -294,6 +295,11 @@ impl MetalDevice {
                             let resource = match b.resource {
                                 BindingResource::Buffer(h, off, size) => {
                                     Bound::Buffer(r.buffer(h.index).clone(), off as usize, size)
+                                }
+                                BindingResource::TextureHeap(views) => {
+                                    let textures = views.map(|h| r.view(h.index).clone());
+                                    let ids = textures.each_ref().map(|t| t.gpuResourceID());
+                                    Bound::Heap(textures, ids)
                                 }
                                 BindingResource::Texture(h) => {
                                     Bound::Texture(r.view(h.index).clone())
@@ -568,7 +574,7 @@ macro_rules! convert{
         pub(super) fn $name(v:$src)->$dst {match v {$($src::$from=>$dst::$to),+}}
     }
 }
-convert!(pixel_format,Format,MTLPixelFormat,Rgba8Unorm=>RGBA8Unorm,Rgba8UnormSrgb=>RGBA8Unorm_sRGB,Bgra8Unorm=>BGRA8Unorm,Bgra8UnormSrgb=>BGRA8Unorm_sRGB,Depth32Float=>Depth32Float,R8Unorm=>R8Unorm,Rgba16Float=>RGBA16Float,Rg16Float=>RG16Float,R32Uint=>R32Uint,R32Float=>R32Float,Astc4x4Unorm=>ASTC_4x4_LDR,Astc4x4UnormSrgb=>ASTC_4x4_sRGB,Astc8x8Unorm=>ASTC_8x8_LDR,Astc8x8UnormSrgb=>ASTC_8x8_sRGB,Bc7RgbaUnorm=>BC7_RGBAUnorm,Bc7RgbaUnormSrgb=>BC7_RGBAUnorm_sRGB);
+convert!(pixel_format,Format,MTLPixelFormat,Rgba8Unorm=>RGBA8Unorm,Rgba8UnormSrgb=>RGBA8Unorm_sRGB,Bgra8Unorm=>BGRA8Unorm,Bgra8UnormSrgb=>BGRA8Unorm_sRGB,Depth32Float=>Depth32Float,R8Unorm=>R8Unorm,Rgba16Float=>RGBA16Float,Rg16Float=>RG16Float,R32Uint=>R32Uint,R32Float=>R32Float,Astc4x4Unorm=>ASTC_4x4_LDR,Astc4x4UnormSrgb=>ASTC_4x4_sRGB,Astc8x8Unorm=>ASTC_8x8_LDR,Astc8x8UnormSrgb=>ASTC_8x8_sRGB,Bc4RUnorm=>BC4_RUnorm,Bc5RgUnorm=>BC5_RGUnorm,Bc7RgbaUnorm=>BC7_RGBAUnorm,Bc7RgbaUnormSrgb=>BC7_RGBAUnorm_sRGB);
 convert!(compare,Compare,MTLCompareFunction,Never=>Never,Less=>Less,Equal=>Equal,LessEqual=>LessEqual,Greater=>Greater,NotEqual=>NotEqual,GreaterEqual=>GreaterEqual,Always=>Always);
 convert!(factor,BlendFactor,MTLBlendFactor,Zero=>Zero,One=>One,Src=>SourceColor,OneMinusSrc=>OneMinusSourceColor,SrcAlpha=>SourceAlpha,OneMinusSrcAlpha=>OneMinusSourceAlpha,Dst=>DestinationColor,OneMinusDst=>OneMinusDestinationColor,DstAlpha=>DestinationAlpha,OneMinusDstAlpha=>OneMinusDestinationAlpha,Constant=>BlendColor,OneMinusConstant=>OneMinusBlendColor);
 convert!(blend_op,BlendOp,MTLBlendOperation,Add=>Add,Subtract=>Subtract,ReverseSubtract=>ReverseSubtract,Min=>Min,Max=>Max);

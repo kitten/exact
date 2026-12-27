@@ -633,6 +633,26 @@ impl Transfers {
                     );
                 }
                 Command::Present { .. } => picture = None,
+                Command::CopyBlocks { source, target } => {
+                    let t = r.texture(target.index);
+                    define_mips!(target.index, t, 0..1);
+                    let Size { width, height } = t.desc.size;
+                    ffi::TextureCopy {
+                        buffer: r.buffer(source.index),
+                        offset: 0,
+                        pitch: t.desc.format.row_bytes(width) as usize,
+                        texture: &t.raw,
+                        rect: Rect {
+                            x: 0,
+                            y: 0,
+                            width,
+                            height,
+                        },
+                        layer: 0,
+                        level: 0,
+                    }
+                    .encode(blit.get(&mut device.count)?, false);
+                }
                 Command::CopyTexture {
                     source,
                     region,
@@ -990,6 +1010,9 @@ fn last_writes(commands: &[Command], start: usize, r: &Resources<'_>) -> Texture
         match command {
             Command::WriteTexture(texture, ..)
             | Command::WriteTextureMip(texture, _, _, _, _, 0)
+            | Command::CopyBlocks {
+                target: texture, ..
+            }
             | Command::CopyTexture {
                 target: texture, ..
             } => {

@@ -136,6 +136,7 @@ create! {
 pub(crate) enum Descriptor {
     Buffer(vk::DescriptorBufferInfo),
     Image(vk::DescriptorImageInfo),
+    Heap([vk::DescriptorImageInfo; 4]),
 }
 
 impl Context {
@@ -320,6 +321,7 @@ impl Context {
                         .descriptor_type(*kind);
                     match desc {
                         Descriptor::Buffer(info) => write.buffer_info(std::slice::from_ref(info)),
+                        Descriptor::Heap(images) => write.image_info(images),
                         Descriptor::Image(info) => write.image_info(std::slice::from_ref(info)),
                     }
                 })
