@@ -24,7 +24,8 @@ impl Screen {
     fn new() -> Self {
         let device = pollster::block_on(WgpuDevice::new(Capabilities::default()))
             .unwrap_or_else(|e| panic!("NOT RUN: a grid's pixels need a graphics adapter: {e}"));
-        let mut runner = Runner::new(|| {}).unwrap();
+        let link = exact_gpu_surface::Link::new(std::sync::Arc::new(|| {}));
+        let mut runner = Runner::new(|| {}, link).unwrap();
         runner.device(device.generation(), Format::Rgba8Unorm, None);
         Self {
             device,
