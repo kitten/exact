@@ -29,7 +29,7 @@ struct Chunk {
     buffer: ffi::Buffer,
     used: usize,
     recycled: bool,
-    prepared: bool,
+    prepared: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -195,7 +195,7 @@ impl Transfers {
                     buffer,
                     used: 0,
                     recycled,
-                    prepared: !recycled,
+                    prepared: 0,
                 });
                 0
             }
@@ -210,25 +210,29 @@ impl Transfers {
 
     pub fn prepare(&mut self, span: Span, encoder: &ffi::Encoder, count: &mut Counters) {
         let chunk = &mut self.chunks[span.chunk];
-        if !chunk.prepared {
+        let end = span.offset + span.len;
+        if chunk.recycled && chunk.prepared < end {
             let both = Scope(
                 Stage::ALL_TRANSFER,
                 Access::TRANSFER_READ | Access::TRANSFER_WRITE,
             );
-            let barrier = buffer_barrier(&chunk.buffer, both, both);
+            let barrier =
+                buffer_barrier(&chunk.buffer, chunk.prepared as u64..end as u64, both, both);
             encoder.barrier(&[barrier], &[]);
             count.barrier_calls(1);
             count.buffer_barriers(1);
-            chunk.prepared = true;
+            chunk.prepared = end;
         }
     }
 
-    /// The chunks that readbacks copy into, once each.
-    pub fn read_chunks(&self) -> impl Iterator<Item = &ffi::Buffer> {
-        let mut chunks: Vec<_> = self.reads.iter().map(|r| r.slice().chunk).collect();
-        chunks.sort_unstable();
-        chunks.dedup();
-        chunks.into_iter().map(|c| &self.chunks[c].buffer)
+    pub fn read_chunks(&self) -> impl Iterator<Item = (&ffi::Buffer, std::ops::Range<u64>)> {
+        self.reads.iter().map(|read| {
+            let s = read.slice();
+            (
+                &self.chunks[s.chunk].buffer,
+                s.offset as u64..(s.offset + s.len) as u64,
+            )
+        })
     }
 
     pub fn buffer(&self, span: Span) -> &ffi::Buffer {

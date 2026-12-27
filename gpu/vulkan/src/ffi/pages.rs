@@ -86,12 +86,14 @@ pub(super) fn supported(instance: &Instance, a: &Adapter) -> bool {
     }
 }
 
+pub(crate) const PAGE_GRID: std::ops::Range<u64> = 57408..57420;
+
 impl Encoder {
     pub(crate) fn draw_pages(&self, buffer: &Buffer) {
         let api = self.cx.page_mesh.as_ref().expect("enabled mesh pipeline");
         // SAFETY: the virtual page queue holds a GPU-written three-word
         // grid at the start of expired scratch, synchronized as indirect.
-        unsafe { api.cmd_draw_mesh_tasks_indirect(self.cmd, buffer.raw(), 57408, 1, 12) };
+        unsafe { api.cmd_draw_mesh_tasks_indirect(self.cmd, buffer.raw(), PAGE_GRID.start, 1, 12) };
     }
 }
 

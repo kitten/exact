@@ -20,6 +20,7 @@ pub(super) use commands::{Encoder, OwnedEncoder};
 pub(crate) mod borrowed;
 mod copies;
 mod pages;
+pub(crate) use pages::PAGE_GRID;
 pub use pages::PageMesh;
 mod encode;
 #[cfg(test)]
