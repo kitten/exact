@@ -179,6 +179,8 @@ pub struct MetalDevice {
     scaler: Option<Retained<objc2_metal_performance_shaders::MPSImageBilinearScale>>,
     /// The submission being encoded, which a presented handler records.
     submitting: SubmissionId,
+    measure_elapsed: bool,
+    last_elapsed: Option<(SubmissionId, u64)>,
     feedback: feedback::Feedback,
     serial: u64,
     flight: VecDeque<InFlight>,
@@ -298,6 +300,8 @@ impl MetalDevice {
                 conversion: None,
                 scaler: None,
                 submitting: SubmissionId(0),
+                measure_elapsed: false,
+                last_elapsed: None,
                 feedback: Default::default(),
                 serial: 0,
                 flight: VecDeque::new(),
@@ -413,6 +417,17 @@ impl MetalDevice {
     /// The two identity words preserve Metal's complete 64-bit registry ID.
     pub fn adapter_identity(&self) -> AdapterIdentity {
         self.adapter.clone()
+    }
+    /// Opt in for offline captures only. The shared event can signal before
+    /// Metal makes command-buffer timestamps available.
+    pub fn measure_gpu_elapsed(&mut self, enabled: bool) {
+        self.measure_elapsed = enabled;
+        self.last_elapsed = None;
+    }
+    pub fn gpu_elapsed_ns(&self, submission: SubmissionId) -> Option<u64> {
+        self.last_elapsed
+            .filter(|&(id, _)| id == submission)
+            .map(|(_, ns)| ns)
     }
     pub fn current_allocated_size(&self) -> Result<u64, String> {
         ffi::native("read allocated bytes", || {
@@ -1052,6 +1067,14 @@ impl MetalDevice {
             }
             if f.serial > completed {
                 break;
+            }
+            if self.measure_elapsed {
+                if f.cmd.status() != MTLCommandBufferStatus::Completed {
+                    break;
+                }
+                let seconds = f.cmd.GPUEndTime() - f.cmd.GPUStartTime();
+                self.last_elapsed = (seconds.is_finite() && seconds > 0.0)
+                    .then_some((id, (seconds * 1e9).round() as u64));
             }
             let base = self.replies.len();
             let generation = self.table.generation;
