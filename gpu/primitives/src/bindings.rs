@@ -1,0 +1,154 @@
+use super::*;
+
+/// Persistent bindings for one input and output pair.
+pub struct Prepared {
+    pipeline: Handle<ComputePipeline>,
+    groups: Vec<(Handle<BindGroup>, u32)>,
+}
+
+impl Plan {
+    /// Bind the shader compiled from this plan's WGSL. Reserve consecutive
+    /// indices starting at first for two buffers, one layout of each kind,
+    /// one compute pipeline and one bind group per dispatch. Input and output
+    /// must be distinct STORAGE buffers in the shader's device generation.
+    pub fn prepare(
+        &self,
+        frame: &mut Frame,
+        shader: Handle<ShaderModule>,
+        first: u32,
+        input: Handle<Buffer>,
+        output: Handle<Buffer>,
+    ) -> Result<Prepared, &'static str> {
+        let generation = shader.generation;
+        let scratch = Handle::new(first, generation);
+        let params = Handle::new(
+            first.checked_add(1).ok_or("buffer handle overflow")?,
+            generation,
+        );
+        if input == output
+            || [input, output]
+                .iter()
+                .any(|b| b.generation != generation || *b == scratch || *b == params)
+        {
+            return Err("use distinct buffers in the shader generation");
+        }
+        first
+            .checked_add(self.steps.len() as u32 - 1)
+            .ok_or("bind group handle overflow")?;
+        let layout = Handle::new(first, generation);
+        let pipeline_layout = Handle::new(first, generation);
+        let pipeline = Handle::new(first, generation);
+        // Immutable, aligned slices keep earlier dispatches independent of
+        // upload ordering when a backend batches writes before the pass.
+        let offset = u32::try_from(frame.bytes.len()).map_err(|_| "frame arena overflow")?;
+        let length = self.steps.len() as u32 * 256;
+        offset
+            .checked_add(length + 3)
+            .ok_or("frame arena overflow")?;
+        for step in &self.steps {
+            for word in step {
+                frame.bytes.extend(word.to_le_bytes());
+            }
+            frame
+                .bytes
+                .resize(frame.bytes.len() + 256 - size_of_val(step), 0);
+        }
+        let entry = ByteRange {
+            offset: offset + length,
+            length: 3,
+        };
+        frame.bytes.extend(b"run");
+        let bindings = [
+            (BindingKind::StorageRead, input, self.input_bytes()),
+            (BindingKind::StorageReadWrite, output, self.output_bytes()),
+            (BindingKind::StorageReadWrite, scratch, self.scratch_bytes()),
+            (
+                BindingKind::Uniform,
+                params,
+                size_of_val(&self.steps[0]) as u64,
+            ),
+        ];
+        frame.commands.extend([
+            Command::CreateBuffer(
+                scratch,
+                BufferDesc {
+                    size: self.scratch_bytes(),
+                    usage: BufferUsage::STORAGE,
+                },
+            ),
+            Command::CreateBuffer(
+                params,
+                BufferDesc {
+                    size: length.into(),
+                    usage: BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+                },
+            ),
+            Command::WriteBuffer {
+                buffer: params,
+                offset: 0,
+                bytes: ByteRange { offset, length },
+            },
+            Command::CreateBindGroupLayout(
+                layout,
+                bindings
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(kind, _, _))| BindingLayout {
+                        binding: i as u32,
+                        visibility: Stages::Compute,
+                        kind,
+                    })
+                    .collect(),
+            ),
+            Command::CreatePipelineLayout(pipeline_layout, vec![layout]),
+            Command::CreateComputePipeline(
+                pipeline,
+                ComputePipelineDesc {
+                    layout: pipeline_layout,
+                    shader,
+                    entry,
+                },
+            ),
+        ]);
+        let mut groups = vec![];
+        for (i, step) in self.steps.iter().enumerate() {
+            let group = Handle::new(first + i as u32, generation);
+            frame.commands.push(Command::CreateBindGroup(
+                group,
+                layout,
+                bindings
+                    .iter()
+                    .enumerate()
+                    .map(|(binding, &(kind, buffer, size))| {
+                        let offset = if kind == BindingKind::Uniform {
+                            i as u64 * 256
+                        } else {
+                            0
+                        };
+                        Binding {
+                            binding: binding as u32,
+                            resource: BindingResource::Buffer(buffer, offset, size),
+                        }
+                    })
+                    .collect(),
+            ));
+            groups.push((group, step[8].div_ceil(128).max(1)));
+        }
+        Ok(Prepared { pipeline, groups })
+    }
+}
+
+impl Prepared {
+    /// Append inside an open compute pass. No CPU readback or setup on reuse.
+    pub fn dispatch(&self, frame: &mut Frame) {
+        frame
+            .commands
+            .push(Command::SetComputePipeline(self.pipeline));
+        for &(group, x) in &self.groups {
+            frame.commands.extend([
+                Command::SetComputeBindGroup(0, group),
+                Command::DispatchWorkgroups(x, 1, 1),
+            ]);
+        }
+    }
+}

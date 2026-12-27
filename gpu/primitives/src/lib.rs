@@ -1,0 +1,154 @@
+//! Persistent compute plans for word-addressed storage buffers.
+//! Create a plan once, record setup once per device generation, then dispatch
+//! whenever the input changes. The count and all intermediate data stay on GPU.
+#![forbid(unsafe_code)]
+use exact_gpu_device::*;
+mod bindings;
+pub use bindings::Prepared;
+
+/// Offsets and stride are in u32 words. The selected field is relative to each record.
+#[derive(Clone, Copy, Debug)]
+pub struct Records {
+    pub start: u32,
+    pub stride: u32,
+    pub field: u32,
+    pub count: u32,
+}
+
+impl Records {
+    pub fn words(count: u32) -> Self {
+        Self {
+            start: 0,
+            stride: 1,
+            field: 0,
+            count,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Operation {
+    /// One wrapping u32 prefix per record.
+    Exclusive,
+    Inclusive,
+    /// Copy whole records with a nonzero field in input order. Write the
+    /// number copied to a separate word in the destination buffer.
+    Compact {
+        count_word: u32,
+    },
+}
+
+pub struct Plan {
+    input_words: u32,
+    output_words: u32,
+    scratch_words: u32,
+    steps: Vec<[u32; 12]>,
+}
+
+impl Plan {
+    /// The destination starts at output_word. Even empty arrays need a
+    /// four-byte binding. The returned sizes include all leading offsets.
+    pub fn new(records: Records, op: Operation, output_word: u32) -> Result<Self, &'static str> {
+        let Records {
+            start,
+            stride,
+            field,
+            count,
+        } = records;
+        if field >= stride || count > 65535 * 128 {
+            return Err(
+                "select a field inside each record and at most 65535 groups of 128 records",
+            );
+        }
+        let words = count
+            .checked_mul(stride)
+            .ok_or("record span overflows u32")?;
+        let input_words = start
+            .checked_add(words)
+            .ok_or("source end overflows u32")?
+            .max(1);
+        let (operation, argument, width) = match op {
+            Operation::Exclusive => (0, 0, count),
+            Operation::Inclusive => (1, 0, count),
+            Operation::Compact { count_word } => (2, count_word, words),
+        };
+        let end = output_word
+            .checked_add(width)
+            .ok_or("destination end overflows u32")?;
+        let mut output_words = end.max(1);
+        if let Operation::Compact { count_word } = op {
+            if (output_word..end).contains(&count_word) {
+                return Err("move the count outside the compacted records");
+            }
+            output_words = output_words.max(
+                count_word
+                    .checked_add(1)
+                    .ok_or("count offset overflows u32")?,
+            );
+        }
+
+        // Each level holds local exclusive ranks. Its block totals are the
+        // next level's input. The final single word remains the grand total.
+        let mut levels = Vec::new();
+        let mut base = 0;
+        let mut length = count;
+        loop {
+            let parent = base + length.max(1);
+            levels.push((length, base, parent));
+            base = parent;
+            if length <= 128 {
+                break;
+            }
+            length = length.div_ceil(128);
+        }
+        let total = base;
+        let mut steps = vec![];
+        let mut push = |stage, (length, base, parent)| {
+            steps.push([
+                count,
+                start,
+                stride,
+                field,
+                output_word,
+                operation,
+                argument,
+                stage,
+                length,
+                base,
+                parent,
+                total,
+            ]);
+        };
+        for &level in &levels {
+            push(0, level);
+        }
+        for &level in levels.iter().rev().skip(1) {
+            push(1, level);
+        }
+        push(2, levels[0]);
+        Ok(Self {
+            input_words,
+            output_words,
+            scratch_words: total + 1,
+            steps,
+        })
+    }
+
+    pub fn input_bytes(&self) -> u64 {
+        u64::from(self.input_words) * 4
+    }
+    pub fn output_bytes(&self) -> u64 {
+        u64::from(self.output_words) * 4
+    }
+    pub fn scratch_bytes(&self) -> u64 {
+        u64::from(self.scratch_words) * 4
+    }
+    pub fn dispatches(&self) -> usize {
+        self.steps.len()
+    }
+
+    #[cfg(not(exact_baked_shaders))]
+    pub fn wgsl(&self) -> &'static str {
+        concat!(include_str!("common.wgsl"), include_str!("scan.wgsl"))
+    }
+}

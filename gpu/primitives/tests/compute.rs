@@ -1,0 +1,221 @@
+#![cfg(not(exact_baked_shaders))]
+use exact_gpu_bake::*;
+use exact_gpu_device::*;
+use exact_gpu_primitives::*;
+
+#[test]
+fn limits_and_aliases() {
+    let plan = Plan::new(Records::words(128 * 128 + 1), Operation::Exclusive, 0).unwrap();
+    assert_eq!(plan.dispatches(), 6);
+    assert_eq!(plan.scratch_bytes(), 4 * (16385 + 129 + 2 + 1));
+    assert!(Plan::new(Records::words(65535 * 128 + 1), Operation::Inclusive, 0).is_err());
+    assert!(Plan::new(Records::words(2), Operation::Compact { count_word: 1 }, 0).is_err());
+    let mut frame = Frame {
+        commands: vec![],
+        bytes: vec![],
+    };
+    let input = Handle::new(0, 1);
+    assert!(
+        plan.prepare(&mut frame, Handle::new(0, 1), 2, input, input)
+            .is_err()
+    );
+    assert!(frame.commands.is_empty() && frame.bytes.is_empty());
+}
+
+fn validator() -> SpirvValidator {
+    SpirvValidator::open(std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()))
+        .unwrap()
+}
+
+#[test]
+#[ignore = "requires SPIRV-Tools 2025.1"]
+fn vulkan_and_metal_bindings() {
+    let plan = Plan::new(Records::words(129), Operation::Exclusive, 0).unwrap();
+    let metal = translate_metal(plan.wgsl(), &[]).unwrap();
+    let vk = bake_vulkan(plan.wgsl(), &[&[]], &validator()).unwrap();
+    vk.verify().unwrap();
+    assert_eq!(metal.reflection, vk.reflection);
+    assert_eq!(metal.stages[0].workgroup_size, [128, 1, 1]);
+    assert_eq!(metal.reflection.entries[0].bindings.len(), 4);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod native {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[cfg(target_os = "macos")]
+    fn open(source: &str, caps: Capabilities) -> impl Device {
+        let mut device = exact_gpu_metal::MetalDevice::new(caps).unwrap();
+        let shader = bake_metal(
+            source,
+            &[],
+            exact_gpu_metal::target(),
+            exact_gpu_manifest::MetalMathMode::DefaultFast,
+        )
+        .unwrap();
+        device.register_shaders(vec![shader]).unwrap();
+        device
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open(source: &str, caps: Capabilities) -> impl Device {
+        let mut device = exact_gpu_vulkan::VulkanDevice::new(caps).unwrap();
+        let shader = bake_vulkan(source, &[&[]], &validator()).unwrap();
+        device
+            .register_manifest(&exact_gpu_manifest::encode_vulkan_manifest(&[shader]).unwrap())
+            .unwrap();
+        device
+    }
+
+    fn check(cases: Vec<(Plan, Vec<u32>, Vec<u32>)>, caps: Capabilities) {
+        let source = cases[0].0.wgsl();
+        let mut device = open(source, caps);
+        let generation = device.generation();
+        let shader = Handle::new(0, generation);
+        let mut frame = Frame {
+            commands: vec![Command::CreateBakedShaderModule(
+                shader,
+                shader_key(source).unwrap(),
+                caps,
+            )],
+            bytes: vec![],
+        };
+        let mut expected = vec![];
+        for (n, (plan, data, result)) in cases.into_iter().enumerate() {
+            assert_eq!(plan.wgsl(), source);
+            let first = n as u32 * 512;
+            let input = Handle::new(first, generation);
+            let output = Handle::new(first + 1, generation);
+            let offset = frame.bytes.len() as u32;
+            frame
+                .bytes
+                .extend(data.iter().flat_map(|x| x.to_le_bytes()));
+            frame.commands.extend([
+                Command::CreateBuffer(
+                    input,
+                    BufferDesc {
+                        size: plan.input_bytes(),
+                        usage: BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                    },
+                ),
+                Command::CreateBuffer(
+                    output,
+                    BufferDesc {
+                        size: plan.output_bytes(),
+                        usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+                    },
+                ),
+                Command::WriteBuffer {
+                    buffer: input,
+                    offset: 0,
+                    bytes: ByteRange {
+                        offset,
+                        length: data.len() as u32 * 4,
+                    },
+                },
+            ]);
+            let prepared = plan
+                .prepare(&mut frame, shader, first + 2, input, output)
+                .unwrap();
+            frame
+                .commands
+                .push(Command::BeginComputePass(ComputePassDesc {
+                    reads: vec![],
+                    writes: vec![],
+                    pass: n as u32,
+                }));
+            prepared.dispatch(&mut frame);
+            frame.commands.extend([
+                Command::EndComputePass,
+                Command::ReadBuffer {
+                    buffer: output,
+                    offset: 0,
+                    size: result.len() as u64 * 4,
+                    into: n as u64,
+                },
+            ]);
+            expected.push(Some(result));
+        }
+        device.submit(SubmissionId(1), &frame);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut committed = false;
+        while !committed || expected.iter().any(Option::is_some) {
+            for reply in device.poll() {
+                match reply.body {
+                    ReplyBody::Committed => committed = true,
+                    ReplyBody::BufferReadback { id, bytes } => {
+                        let want = expected[id as usize].take().unwrap();
+                        assert_eq!(bytes.len(), want.len() * 4);
+                        for (i, (word, value)) in bytes.chunks_exact(4).zip(want).enumerate() {
+                            assert_eq!(
+                                u32::from_le_bytes(word.try_into().unwrap()),
+                                value,
+                                "case {id} word {i}"
+                            );
+                        }
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            assert!(Instant::now() < deadline, "readback timed out");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "linux", ignore = "requires Vulkan and SPIRV-Tools 2025.1")]
+    fn prefixes_and_stable_records() {
+        let mut cases = vec![];
+        for (count, op) in [
+            (1, Operation::Exclusive),
+            (128, Operation::Inclusive),
+            (129, Operation::Exclusive),
+            (16385, Operation::Inclusive),
+        ] {
+            let data: Vec<_> = (0..count).map(|i| u32::MAX - i).collect();
+            let mut sum = 0u32;
+            let result = data
+                .iter()
+                .map(|&x| {
+                    let old = sum;
+                    sum = sum.wrapping_add(x);
+                    if matches!(op, Operation::Inclusive) {
+                        sum
+                    } else {
+                        old
+                    }
+                })
+                .collect();
+            cases.push((
+                Plan::new(Records::words(count), op, 0).unwrap(),
+                data,
+                result,
+            ));
+        }
+        for count in [0, 257] {
+            let records = Records {
+                start: 1,
+                stride: 2,
+                field: 1,
+                count,
+            };
+            let mut data = vec![123];
+            let mut result = vec![0];
+            for i in 0..count {
+                let pair = [i, i % 3];
+                data.extend(pair);
+                if pair[1] != 0 {
+                    result[0] += 1;
+                    result.extend(pair);
+                }
+            }
+            cases.push((
+                Plan::new(records, Operation::Compact { count_word: 0 }, 1).unwrap(),
+                data,
+                result,
+            ));
+        }
+        check(cases, Capabilities(0));
+    }
+}
