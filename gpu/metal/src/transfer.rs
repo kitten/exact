@@ -1147,7 +1147,7 @@ fn clear_texture_mip(
     let pitch = (t.desc.format.row_bytes(width) as usize).next_multiple_of(256);
     let block_rows = t.desc.format.block_rows(height) as usize;
     let rows = (zeros.length() / pitch).max(1);
-    for layer in 0..t.desc.layers.max(1) {
+    for layer in 0..t.desc.slices(level) {
         for first in (0..block_rows).step_by(rows) {
             let count = rows.min(block_rows - first);
             let y = (first * bh as usize) as u32;

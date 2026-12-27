@@ -46,7 +46,7 @@ pub(super) fn pass(
         });
     let reads = desc.reads.iter().map(|h| {
         let image = r.texture(h.index);
-        (h.index, image, 0, image.levels, image.desc.layers.max(1))
+        (h.index, image, 0, image.levels, image.desc.array_layers())
     });
     for (id, image, base_mip, levels, layers) in attachments.chain(reads) {
         access.define(
@@ -197,7 +197,7 @@ pub(super) fn pass(
         access.image(
             id,
             image,
-            image.range(0, image.levels, 0, image.desc.layers.max(1)),
+            image.range(0, image.levels, 0, image.desc.array_layers()),
             Layout::SHADER_READ_ONLY_OPTIMAL,
             Scope(stages, Access::SHADER_SAMPLED_READ),
             false,

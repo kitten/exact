@@ -117,7 +117,7 @@ impl Hazards {
     }
 
     pub fn remove_image(&mut self, index: u32, texture: &Texture) {
-        let all = texture.range(0, texture.levels, 0, texture.desc.layers.max(1));
+        let all = texture.range(0, texture.levels, 0, texture.desc.array_layers());
         for (mip, layer) in subresources(all) {
             self.images.remove(&(index, mip, layer));
         }
@@ -160,7 +160,7 @@ impl<'a> Accesses<'a> {
     }
 
     pub fn initialize_transient_image(&mut self, id: u32, texture: &Texture) {
-        let range = texture.range(0, texture.levels, 0, texture.desc.layers.max(1));
+        let range = texture.range(0, texture.levels, 0, texture.desc.array_layers());
         for (mip, layer) in subresources(range) {
             self.changes
                 .images
@@ -169,7 +169,7 @@ impl<'a> Accesses<'a> {
     }
 
     pub fn initialize_image(&mut self, id: u32, texture: &Texture, scope: Scope) {
-        let range = texture.range(0, texture.levels, 0, texture.desc.layers.max(1));
+        let range = texture.range(0, texture.levels, 0, texture.desc.array_layers());
         for (mip, layer) in subresources(range) {
             self.changes
                 .images

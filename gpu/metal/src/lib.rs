@@ -709,7 +709,12 @@ impl MetalDevice {
                     scan.has_create = true;
                 }
                 Command::CreateTexture(h, d) | Command::CreateMipTexture(h, d, _) => {
-                    if d.size.width.max(d.size.height) > self.max_dimension || d.layers > 2048 {
+                    let limit = if d.shape() == TextureShape::Volume {
+                        2048
+                    } else {
+                        self.max_dimension
+                    };
+                    if d.size.width.max(d.size.height) > limit || d.layers > 2048 {
                         return Err(refuse(
                             i,
                             "Metal texture limit exceeded; fix: reduce dimensions or layers",

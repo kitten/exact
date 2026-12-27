@@ -9,7 +9,9 @@ pub(crate) fn texture(
 ) -> Option<Obj<dyn MTLTexture>> {
     let t = texture_descriptor().ok()?;
     t.setPixelFormat(pixel_format(d.format));
-    t.setTextureType(if d.layers > 0 {
+    t.setTextureType(if d.shape() == TextureShape::Volume {
+        MTLTextureType::Type3D
+    } else if d.layers > 0 {
         MTLTextureType::Type2DArray
     } else if d.samples != SampleCount::One {
         MTLTextureType::Type2DMultisample
@@ -20,7 +22,8 @@ pub(crate) fn texture(
     unsafe {
         t.setWidth(d.size.width as usize);
         t.setHeight(d.size.height as usize);
-        t.setArrayLength(d.layers.max(1) as usize);
+        t.setDepth(d.depth(0) as usize);
+        t.setArrayLength(d.array_layers() as usize);
         t.setMipmapLevelCount(levels as usize);
         t.setSampleCount(samples(d.samples));
     }
@@ -192,34 +195,36 @@ impl TextureCopy<'_> {
             height: self.rect.height as usize,
             depth: 1,
         };
+        let volume = self.texture.textureType() == MTLTextureType::Type3D;
+        let slice = if volume { 0 } else { self.layer as usize };
         let origin = MTLOrigin {
             x: self.rect.x as usize,
             y: self.rect.y as usize,
-            z: 0,
+            z: if volume { self.layer as usize } else { 0 },
         };
         // SAFETY: D2 validates subresources and rectangles; staging covers aligned rows.
         unsafe {
             if read {
                 blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
                     self.texture,
-                    self.layer as usize,
+                    slice,
                     self.level as usize,
                     origin,
                     size,
                     self.buffer,
                     self.offset,
                     self.pitch,
-                    0,
+                    if volume { self.pitch * size.height } else {0},
                 );
             } else {
                 blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                     self.buffer,
                     self.offset,
                     self.pitch,
-                    0,
+                    if volume { self.pitch * size.height } else {0},
                     size,
                     self.texture,
-                    self.layer as usize,
+                    slice,
                     self.level as usize,
                     origin,
                 );

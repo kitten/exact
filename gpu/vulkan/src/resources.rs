@@ -146,11 +146,11 @@ impl Texture {
         let usage = cv::texture_usage(desc, cx.platform().is_some());
         let format = cv::format(desc.format);
         let samples = cv::samples(desc.samples);
-        let layers = desc.layers.max(1);
+        let layers = desc.array_layers();
         let info = vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
+            .image_type(cv::image_type(desc))
             .format(format)
-            .extent(extent(desc.size))
+            .extent(extent(desc.size).depth(desc.depth(0)))
             .mip_levels(levels)
             .array_layers(layers)
             .samples(samples)
@@ -201,17 +201,13 @@ impl View {
         counters: &mut Counters,
     ) -> Result<Self, ffi::Error> {
         let usage = texture.desc.usage;
-        let layers = texture.desc.layers;
+        let layers = texture.desc.array_layers();
         let create = |levels, counters: &mut Counters| {
             let info = vk::ImageViewCreateInfo::default()
-                .view_type(if layers == 0 {
-                    vk::ImageViewType::TYPE_2D
-                } else {
-                    vk::ImageViewType::TYPE_2D_ARRAY
-                })
+                .view_type(cv::view_type(&texture.desc))
                 .image(texture.raw.raw())
                 .format(cv::format(texture.desc.format))
-                .subresource_range(texture.range(0, levels, 0, layers.max(1)));
+                .subresource_range(texture.range(0, levels, 0, layers));
             let view = cx.view(&info)?;
             counters.views(1);
             Ok::<_, ffi::Error>(view)
@@ -248,16 +244,12 @@ impl View {
         id: legacy::ViewId,
         counters: &mut Counters,
     ) -> Result<Self, ffi::Error> {
-        let layers = texture.desc.layers;
+        let layers = texture.desc.array_layers();
         let info = vk::ImageViewCreateInfo::default()
-            .view_type(if layers == 0 {
-                vk::ImageViewType::TYPE_2D
-            } else {
-                vk::ImageViewType::TYPE_2D_ARRAY
-            })
+            .view_type(cv::view_type(&texture.desc))
             .image(texture.raw.raw())
             .format(cv::format(texture.desc.format))
-            .subresource_range(texture.range(base_mip, mip_count, 0, layers.max(1)));
+            .subresource_range(texture.range(base_mip, mip_count, 0, layers));
         let view = cx.view(&info)?;
         counters.views(1);
         Ok(Self {
@@ -461,15 +453,7 @@ impl Group {
                 }
                 BindingResource::Texture(h) => {
                     let view = r.view(h.index);
-                    let storage = matches!(
-                        kind,
-                        BindingKind::StorageTextureWriteRgba16Float
-                            | BindingKind::StorageTextureWriteR32Float
-                            | BindingKind::StorageTextureWriteR32Uint
-                            | BindingKind::StorageTextureWriteRg16Float
-                            | BindingKind::StorageTextureWriteR8Unorm
-                            | BindingKind::StorageTextureWriteRgba8Unorm
-                    );
+                    let storage = kind.storage_format().is_some();
                     let image_layout = if storage {
                         vk::ImageLayout::GENERAL
                     } else {

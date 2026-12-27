@@ -79,7 +79,7 @@ impl<'a> Recording<'a> {
                         } else {
                             encoder.zero_image(
                                 texture.raw.allocated(),
-                                texture.range(0, texture.levels, 0, texture.desc.layers.max(1)),
+                                texture.range(0, texture.levels, 0, texture.desc.array_layers()),
                             );
                         }
                     }
@@ -104,7 +104,16 @@ impl<'a> Recording<'a> {
                         0
                     };
                     let texture = r.texture(h.index);
-                    let range = texture.range(mip, 1, *layer, 1);
+                    let range = texture.range(
+                        mip,
+                        1,
+                        if texture.desc.shape() == TextureShape::Volume {
+                            0
+                        } else {
+                            *layer
+                        },
+                        1,
+                    );
                     self.access.define(encoder, count, h.index, texture, range);
                     let align = texture.desc.format.bytes_per_block() as usize;
                     let row = texture.desc.format.row_bytes(area.width) as usize;
@@ -501,7 +510,7 @@ impl<'a> Recording<'a> {
         let block = zero_compressed_block(texture.desc.format);
         let format = texture.desc.format;
         let align = (format.bytes_per_block() as usize).max(4);
-        let layers = texture.desc.layers.max(1);
+        let layers = texture.desc.array_layers();
         for mip in 0..texture.levels {
             let mw = (texture.desc.size.width >> mip).max(1);
             let mh = (texture.desc.size.height >> mip).max(1);
@@ -639,13 +648,21 @@ fn copy(
         .image_offset(vk::Offset3D {
             x: area.x as i32,
             y: area.y as i32,
-            z: 0,
+            z: if texture.desc.shape() == TextureShape::Volume {
+                layer as i32
+            } else {
+                0
+            },
         })
         .image_subresource(
             vk::ImageSubresourceLayers::default()
                 .aspect_mask(texture.range(mip, 1, layer, 1).aspect_mask)
                 .mip_level(mip)
-                .base_array_layer(layer)
+                .base_array_layer(if texture.desc.shape() == TextureShape::Volume {
+                    0
+                } else {
+                    layer
+                })
                 .layer_count(1),
         )
 }

@@ -680,6 +680,7 @@ impl Context {
         &self,
         format: vk::Format,
         usage: vk::ImageUsageFlags,
+        ty: vk::ImageType,
     ) -> Result<vk::ImageFormatProperties> {
         // SAFETY: The physical device and format belong to this instance and match create_image.
         let limits = unsafe {
@@ -688,7 +689,7 @@ impl Context {
                 .get_physical_device_image_format_properties(
                     self.physical,
                     format,
-                    vk::ImageType::TYPE_2D,
+                    ty,
                     vk::ImageTiling::OPTIMAL,
                     usage,
                     vk::ImageCreateFlags::empty(),
