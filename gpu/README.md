@@ -142,3 +142,27 @@ the entry name and a digest of their contents, so different vertex layouts
 can coexist. Each `.stats` file records bytes, source lines or SPIR-V
 instructions, reflected bindings, workgroup dimensions and the sum of
 reachable WGSL workgroup variable sizes. The latter excludes driver padding.
+
+### WGSL specialization
+
+The ordinary bake uses WGSL defaults. For explicit values call
+`SpecializedShader::new(wgsl, &[("7", 4.0)], mode)` in `exact-gpu-bake`.
+Use the decimal ID for an `@id` override and the name otherwise. The shader
+exposes its reflection and Metal and Vulkan bakes.
+
+* `Specialization::Baked` resolves expressions before reflection. Use it
+  for array sizes, workgroup dimensions and dependent defaults.
+* `Specialization::Native` preserves independent scalar overrides (bool,
+  i32, u32 and f32) as Metal function constants and SPIR-V specialization
+  constants. The bake values become the defaults. Explicit IDs are reserved
+  first. Other declarations take the lowest free ID in Naga declaration
+  order. Give overrides an explicit ID for a stable runtime interface.
+
+Register a native bake normally to use its defaults. To reuse it with new
+values, construct `PipelineConstants` from typed ID/value pairs, call the
+device's `register_specialized` and use `constants.key(baked_key)` in
+`CreateBakedShaderModule`. The Vulkan caller must supply validated modules
+and matching scalar types. Compute subgroup operations require a grant of
+`Capabilities::COMPUTE_SUBGROUPS`. Select a portable variant when unavailable.
+The grant covers basic, vote, arithmetic, ballot, shuffle and relative shuffle
+operations and makes no promise about the number of lanes.

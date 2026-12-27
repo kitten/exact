@@ -340,6 +340,14 @@ impl<M: Mode> GraphicsQueue<M> {
     /// corruption, shape and device limits before any driver call, and a key already
     /// registered, or named twice, with another record is refused.
     fn register(&mut self, artifacts: Vec<BakedVulkanShader>) -> Result<(), String> {
+        self.install(artifacts, None)
+    }
+
+    fn install(
+        &mut self,
+        artifacts: Vec<BakedVulkanShader>,
+        constants: Option<std::sync::Arc<resources::Specialization>>,
+    ) -> Result<(), String> {
         self.surface_live()?;
         let limits = self.cx.properties.limits;
         let mut checked: BTreeMap<_, BakedVulkanShader> = BTreeMap::new();
@@ -408,6 +416,7 @@ impl<M: Mode> GraphicsQueue<M> {
             staged.insert(
                 key,
                 Rc::new(Shader {
+                    constants: constants.clone(),
                     page_modules: if let Some(program) = self.cx.page_program()
                         && artifact
                             .reflection
@@ -482,12 +491,14 @@ impl<M: Mode> GraphicsQueue<M> {
             b.next = Some(next.cx.trace.clone());
             next.cx.trace.borrow_mut().boundary = Some(b.successor());
         }
-        next.register(self.shaders.values().map(|s| s.artifact.clone()).collect())
-            .map_err(|e| {
-                format!(
-                    "Vulkan recovery failed to restore shaders ({e}); fix: retry recover_device"
-                )
-            })?;
+        for shader in self.shaders.values() {
+            next.install(vec![shader.artifact.clone()], shader.constants.clone())
+                .map_err(|e| {
+                    format!(
+                        "Vulkan recovery failed to restore shaders ({e}); fix: retry recover_device"
+                    )
+                })?;
+        }
         Ok(next)
     }
 
