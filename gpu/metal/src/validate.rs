@@ -106,6 +106,28 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
     pub fn command(&mut self, c: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
         match c {
+            WriteTexture(h, rect, ..)
+            | WriteTextureMip(h, rect, ..)
+            | CopyTexture {
+                target: h,
+                region: rect,
+                ..
+            } => {
+                if let Some(Object::Texture(t)) =
+                    self.existing.get(&(Kind::Texture as u32, h.index))
+                    && let Some(atlas) = &t.residency
+                {
+                    let target = match c {
+                        CopyTexture { x, y, .. } => Rect {
+                            x: *x,
+                            y: *y,
+                            ..*rect
+                        },
+                        _ => rect.clone(),
+                    };
+                    require(atlas.covers(&target), "map all atlas tiles before writing")?;
+                }
+            }
             // The executor keeps 8 bind group and 16 vertex buffer slots.
             SetBindGroup(slot, _) if *slot as usize >= self.groups.len() => {
                 return Err("Metal bind group slot limit; fix: use a slot below 8".into());

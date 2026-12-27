@@ -15,6 +15,7 @@ macro_rules! is_seeded {
     }};
 }
 mod archive;
+mod atlas;
 mod compute;
 mod feedback;
 mod ffi;

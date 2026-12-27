@@ -856,3 +856,91 @@ fn placed_texture_clears_between_logical_owners() {
         assert_eq!(t.raw.heap().unwrap().r#type(), MTLHeapType::Placement);
     }
 }
+
+#[test]
+fn atlas_evicts_and_zeroes_remapped_tiles() {
+    let mut d = device();
+    let size = Size {
+        width: 512,
+        height: 512,
+    };
+    let h = Handle::new(7, 1);
+    let tile = d.create_atlas(h, size, 1).unwrap();
+    let write = Frame {
+        commands: vec![Command::WriteTexture(
+            h,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            ByteRange {
+                offset: 0,
+                length: 4,
+            },
+            4,
+            0,
+        )],
+        bytes: vec![99; 4],
+    };
+    let a = AtlasTile { x: 0, y: 0 };
+    let b = AtlasTile { x: 1, y: 0 };
+    if tile.is_none() {
+        assert!(!d.raw.supportsFamily(MTLGPUFamily::Apple6) || cfg!(target_env = "sim"));
+        return;
+    }
+    assert!(d.prepare(write.clone()).is_err());
+    d.set_atlas_tiles(h, &[a]).unwrap();
+    assert!(d.set_atlas_tiles(h, &[a, b]).is_err());
+    commit(&mut d, 1, &write);
+    assert_eq!(atlas_pixel(&mut d, h, 2), [99; 4]);
+    d.set_atlas_tiles(h, &[b]).unwrap();
+    assert!(d.prepare(write).is_err());
+    d.set_atlas_tiles(h, &[a]).unwrap();
+    assert_eq!(atlas_pixel(&mut d, h, 3), [0; 4]);
+}
+
+fn atlas_pixel(d: &mut MetalDevice, h: Handle<Texture>, id: u64) -> [u8; 4] {
+    d.submit(
+        SubmissionId(id),
+        &frame(vec![Command::ReadTexture {
+            texture: h,
+            into: 0,
+        }]),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        for reply in d.poll() {
+            match reply.body {
+                ReplyBody::Readback { bytes, .. } => {
+                    return bytes[..4].try_into().unwrap();
+                }
+                ReplyBody::Committed => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(std::time::Instant::now() < deadline);
+    }
+}
+
+#[test]
+fn atlas_dense_fallback_and_stale_handles() {
+    let mut d = device();
+    let h = Handle::new(3, 1);
+    let size = Size {
+        width: 64,
+        height: 64,
+    };
+    assert_eq!(d.create_atlas(h, size, 0).unwrap(), None);
+    assert_eq!(atlas_pixel(&mut d, h, 0), [0; 4]);
+    assert!(d.create_atlas(h, size, 0).is_err());
+    assert!(d.set_atlas_tiles(h, &[]).is_err());
+    assert!(d.set_atlas_tiles(Handle::new(3, 2), &[]).is_err());
+    commit(
+        &mut d,
+        1,
+        &frame(vec![Command::Destroy(Kind::Texture, Handle::new(3, 1))]),
+    );
+    assert!(d.create_atlas(h, size, 1).is_err());
+}

@@ -12,7 +12,9 @@ pub(super) fn native<T>(operation: &str, run: impl FnOnce() -> T) -> Result<T, S
     })
 }
 
+mod atlas;
 mod compute;
+pub(super) use atlas::*;
 mod encode;
 mod link;
 mod present;
