@@ -796,6 +796,11 @@ fn independent_passes_share_a_side_submission_and_join_before_reuse() {
         }
         metal.register_shaders(rec.metal_variants.clone()).unwrap();
         let replies = replay_all(&mut metal, &rec.frames);
+        #[cfg(debug_assertions)]
+        if !enabled {
+            // One serial compute encoder and one readback blit.
+            assert_eq!(metal.counters().encoders_opened, 2);
+        }
         let expected: Vec<u8> = [2u32, 4, 6, 8]
             .into_iter()
             .flat_map(u32::to_le_bytes)
@@ -815,7 +820,7 @@ fn metal_compute_pass_emits_timestamp_queries_when_granted() {
     if !supported.has(Capability::TimestampQueries) {
         return;
     }
-    let frame = increment_frame(&[0]);
+    let frame = increment_frame(&[0, 0]);
     let rec = rewrite_frames(
         &[frame],
         exact_gpu_metal::target(),
@@ -825,6 +830,13 @@ fn metal_compute_pass_emits_timestamp_queries_when_granted() {
     let mut metal = MetalDevice::new(Capabilities::TIMESTAMP_QUERIES).unwrap();
     metal.register_shaders(rec.metal_variants).unwrap();
     let replies = replay_all(&mut metal, &rec.frames);
+    assert!(replies.iter().any(|r| matches!(
+        r.body,
+        ReplyBody::PassTime {
+            pass: 78,
+            nanos: Some(_)
+        }
+    )));
     let pass_time = replies
         .iter()
         .find_map(|r| match r.body {

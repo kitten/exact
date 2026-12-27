@@ -129,6 +129,26 @@ pub(super) fn overlap(
     following.len() - rest.len()
 }
 
+/// Extend an untimed primary encoder up to the next potential queue fork.
+pub(super) fn batch_end(
+    commands: &[Command],
+    mut end: usize,
+    r: &Resources,
+    select: Option<fn(&str) -> bool>,
+) -> usize {
+    while let [Command::BeginComputePass(_), tail @ ..] = &commands[end + 1..] {
+        let next = tail
+            .iter()
+            .position(|c| matches!(c, Command::EndComputePass))
+            .expect("validated compute pass");
+        if select.is_some_and(|f| eligible(&tail[..next], r, f)) {
+            break;
+        }
+        end += next + 2;
+    }
+    end
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

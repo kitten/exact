@@ -478,6 +478,7 @@ impl Transfers {
                         .position(|c| matches!(c, Command::EndComputePass))
                         .expect("validated compute pass");
                     let commands = &commands[..end];
+                    let timed = self.timestamps.is_some();
                     let sample = self
                         .timestamps
                         .as_mut()
@@ -510,10 +511,22 @@ impl Transfers {
                         cmd.encodeSignalEvent_value(&event, 2);
                         device.count.events_signaled(2);
                         pending.push((join, event));
+                        iter.nth(end);
                     } else {
-                        compute::compute(scope, commands, &r, sample, &mut device.count)?;
+                        let end = if !timed && discarded.is_empty() && pending.is_empty() {
+                            planner::batch_end(iter.as_slice(), end, &r, device.async_compute)
+                        } else {
+                            end
+                        };
+                        compute::compute(
+                            scope,
+                            &iter.as_slice()[..end],
+                            &r,
+                            sample,
+                            &mut device.count,
+                        )?;
+                        iter.nth(end);
                     }
-                    iter.nth(end);
                 }
                 Command::CreateTexture(h, _) | Command::CreateMipTexture(h, _, _) => {
                     let t = r.texture(h.index);
