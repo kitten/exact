@@ -31,7 +31,7 @@ impl MetalDevice {
                     raw,
                     desc,
                     levels: 1,
-                    residency: Some(Box::new(state)),
+                    sparse: Some(Box::new(state)),
                 });
             }
             let raw = ffi::texture(&self.raw, &desc, 1).ok_or("dense atlas allocation failed")?;
@@ -39,7 +39,7 @@ impl MetalDevice {
                 raw,
                 desc,
                 levels: 1,
-                residency: None,
+                sparse: None,
             };
             let cmd = self
                 .queue
@@ -51,7 +51,7 @@ impl MetalDevice {
             finish(&cmd)?;
             Ok(t)
         })??;
-        let tile = texture.residency.as_ref().map(|r| r.tile_size());
+        let tile = texture.sparse.as_ref().map(|r| r.residency.tile_size());
         self.resources.insert(
             (Kind::Texture as u32, handle.index),
             Object::Texture(texture),
@@ -78,11 +78,12 @@ impl MetalDevice {
             return Err("unknown atlas texture".into());
         };
         let current = t
-            .residency
+            .sparse
             .as_mut()
+            .map(|r| &mut r.residency)
             .ok_or("texture is not a sparse atlas")?;
         let next = current.with_tiles(tiles)?;
-        if **current == next {
+        if *current == next {
             return Ok(());
         }
         let mut submitted = false;
@@ -132,7 +133,7 @@ impl MetalDevice {
         })
         .and_then(|r| r);
         if result.is_ok() {
-            **current = next;
+            *current = next;
         } else if submitted {
             // A failed command buffer may have applied only part of the delta.
             self.lose_device();

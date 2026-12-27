@@ -1,11 +1,16 @@
 use super::*;
+pub(crate) struct SparseAtlas {
+    pub residency: AtlasResidency,
+    // Metal needs the heap for subsequent tile mappings, even after texture creation.
+    _heap: Obj<dyn MTLHeap>,
+}
 
 pub(crate) fn sparse_atlas(
     device: &ProtocolObject<dyn MTLDevice>,
     desc: &TextureDesc,
     budget: usize,
     clear_bytes: usize,
-) -> Option<(Obj<dyn MTLTexture>, AtlasResidency)> {
+) -> Option<(Obj<dyn MTLTexture>, SparseAtlas)> {
     if !device.supportsFamily(MTLGPUFamily::Apple6) || cfg!(target_env = "sim") {
         return None;
     }
@@ -39,10 +44,15 @@ pub(crate) fn sparse_atlas(
     heap.setStorageMode(MTLStorageMode::Private);
     heap.setHazardTrackingMode(MTLHazardTrackingMode::Tracked);
     heap.setSize(device.sparseTileSizeInBytes().checked_mul(budget)?);
-    let texture = device
-        .newHeapWithDescriptor(&heap)?
-        .newTextureWithDescriptor(&spec)?;
-    (texture.isSparse() && texture.firstMipmapInTail() > 0).then_some((texture, state))
+    let storage = device.newHeapWithDescriptor(&heap)?;
+    let texture = storage.newTextureWithDescriptor(&spec)?;
+    (texture.isSparse() && texture.firstMipmapInTail() > 0).then_some((
+        texture,
+        SparseAtlas {
+            residency: state,
+            _heap: storage,
+        },
+    ))
 }
 
 pub(crate) fn map_tiles(

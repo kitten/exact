@@ -115,7 +115,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             } => {
                 if let Some(Object::Texture(t)) =
                     self.existing.get(&(Kind::Texture as u32, h.index))
-                    && let Some(atlas) = &t.residency
+                    && let Some(atlas) = &t.sparse
                 {
                     let target = match c {
                         CopyTexture { x, y, .. } => Rect {
@@ -125,7 +125,10 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                         },
                         _ => rect.clone(),
                     };
-                    require(atlas.covers(&target), "map all atlas tiles before writing")?;
+                    require(
+                        atlas.residency.covers(&target),
+                        "map all atlas tiles before writing",
+                    )?;
                 }
             }
             // The executor keeps 8 bind group and 16 vertex buffer slots.

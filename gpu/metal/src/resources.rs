@@ -53,7 +53,7 @@ pub(super) struct ComputeState {
     pub minimums: validate::BindingSizes,
 }
 pub(super) struct TextureData {
-    pub residency: Option<Box<AtlasResidency>>,
+    pub sparse: Option<Box<ffi::SparseAtlas>>,
     pub raw: Obj<dyn MTLTexture>,
     pub desc: TextureDesc,
     pub levels: u32,
@@ -267,7 +267,7 @@ impl MetalDevice {
                         fail("Metal texture allocation failed; fix: reduce dimensions".into())
                     })?;
                     Object::Texture(TextureData {
-                        residency: None,
+                        sparse: None,
                         raw,
                         desc: d.clone(),
                         levels,
