@@ -434,6 +434,7 @@ impl Transfers {
                             no_depth,
                             sample,
                             indirect: clamped,
+                            rate: device.rate_maps.get(&pass.pass),
                             tiles: !device.tile_programs.is_empty(),
                             lists: &lists,
                         },
