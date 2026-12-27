@@ -63,7 +63,7 @@ pub(crate) fn bake_metal_parsed(
 // The original module has already validated with all capabilities.
 // Restrict the probe to reachable compute code so a fragment shader or
 // unused helper cannot require a compute grant.
-fn requires_compute_subgroups(module: &naga::Module) -> bool {
+pub(crate) fn requires_compute_subgroups(module: &naga::Module) -> bool {
     use naga::valid::{Capabilities, ValidationFlags, Validator};
     if !module
         .entry_points
@@ -239,7 +239,7 @@ fn take_slot(next: &mut u8, limit: u8, kind: &str) -> Result<u8, String> {
     Ok(slot)
 }
 
-fn stage_slots(
+pub(crate) fn stage_slots(
     shader: &Shader,
     index: usize,
     entry: &ShaderEntryReflection,
