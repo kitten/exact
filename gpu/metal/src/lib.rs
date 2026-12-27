@@ -23,11 +23,13 @@ pub use frame_executor::{MetalFrameBinding, MetalFrameExecutor};
 mod host;
 pub use host::HostLayer;
 mod indirect;
-mod pages;
 mod planner;
 mod submission;
-pub use pages::PageMesh;
 pub use submission::MetalSubmission;
+mod mesh;
+mod tile;
+pub use mesh::{MeshBuffer, MeshProgram};
+pub use tile::{TileBuffer, TileProgram, TileSource};
 #[cfg(debug_assertions)]
 mod memory;
 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -110,6 +112,7 @@ counters!(
     command_buffers_committed,
     encoders_opened,
     draws,
+    tile_dispatches,
     bind_group_lookups,
     pipeline_sets,
     resource_binds,
@@ -173,8 +176,9 @@ pub struct MetalDevice {
     raw: Obj<dyn MTLDevice>,
     adapter: AdapterIdentity,
     queue: Obj<dyn MTLCommandQueue>,
-    page_mesh: Option<&'static PageMesh>,
     async_compute: Option<fn(&str) -> bool>,
+    tile_programs: &'static [TileProgram],
+    mesh_programs: &'static [MeshProgram],
     completion: Option<fn(SubmissionId, u64)>,
     auxiliary_queue: Option<Obj<dyn MTLCommandQueue>>,
     event: Obj<dyn MTLSharedEvent>,
@@ -296,8 +300,9 @@ impl MetalDevice {
             let table = ResourceTable::new(1, requested).with_adapter(adapter.clone());
             Ok(Self {
                 auxiliary_queue: None,
-                page_mesh: None,
                 async_compute: None,
+                tile_programs: &[],
+                mesh_programs: &[],
                 completion: None,
                 raw,
                 adapter,
@@ -640,8 +645,9 @@ impl MetalDevice {
                 self.thread.clone(),
                 self.thread.host.then(|| self.raw.clone()),
             )?;
-            next.page_mesh = self.page_mesh;
             next.set_async_compute(self.async_compute);
+            next.tile_programs = self.tile_programs;
+            next.mesh_programs = self.mesh_programs;
             next.completion = self.completion;
             next.measure_elapsed = self.measure_elapsed;
             for (v, libraries) in self.shaders.values() {
@@ -738,7 +744,12 @@ impl MetalDevice {
                     scan.has_create = true;
                 }
                 Command::CreateTexture(h, d) | Command::CreateMipTexture(h, d, _) => {
-                    if d.size.width.max(d.size.height) > self.max_dimension || d.layers > 2048 {
+                    let limit = if d.shape() == TextureShape::Volume {
+                        2048
+                    } else {
+                        self.max_dimension
+                    };
+                    if d.size.width.max(d.size.height) > limit || d.layers > 2048 {
                         return Err(refuse(
                             i,
                             "Metal texture limit exceeded; fix: reduce dimensions or layers",
@@ -1302,6 +1313,10 @@ fn probe_capabilities(raw: &ProtocolObject<dyn MTLDevice>) -> Capabilities {
         supported = supported | Capabilities::COMPUTE_SUBGROUPS;
     }
     for (caps, available) in [
+        (
+            Capabilities::MULTI_DRAW_INDIRECT_COUNT,
+            raw.supportsFamily(MTLGPUFamily::Apple9) && !cfg!(target_env = "sim"),
+        ),
         (
             Capabilities::BASE_INSTANCE | Capabilities::INDIRECT_FIRST_INSTANCE,
             base,

@@ -15,7 +15,7 @@ pub(super) fn pass(
     for view_handle in &desc.reads {
         let view = r.view(view_handle.index);
         let image = r.texture(view.texture_index);
-        let range = image.range(view.base_mip, view.mip_count, 0, image.desc.layers.max(1));
+        let range = image.range(view.base_mip, view.mip_count, 0, image.desc.array_layers());
         access.define(encoder, count, view.texture_index, image, range);
         access.image(
             view.texture_index,
@@ -29,7 +29,7 @@ pub(super) fn pass(
     for view_handle in &desc.writes {
         let view = r.view(view_handle.index);
         let image = r.texture(view.texture_index);
-        let range = image.range(view.base_mip, view.mip_count, 0, image.desc.layers.max(1));
+        let range = image.range(view.base_mip, view.mip_count, 0, image.desc.array_layers());
         access.define(encoder, count, view.texture_index, image, range);
         access.image(
             view.texture_index,
@@ -80,7 +80,7 @@ pub(super) fn pass(
                                     img.base_mip,
                                     img.mip_count,
                                     0,
-                                    image.desc.layers.max(1),
+                                    image.desc.array_layers(),
                                 );
                                 access.image(
                                     img.texture,

@@ -406,6 +406,7 @@ impl Transfers {
                         .position(|c| matches!(c, Command::EndRenderPass))
                         .expect("validated pass");
                     let commands = &commands[..end];
+                    let lists = indirect::prepare_counted(device, scope, commands, staged)?;
                     let clamped_spec =
                         indirect::prepare_pass(device, self, scope, commands, staged)?;
                     let no_depth =
@@ -433,6 +434,8 @@ impl Transfers {
                             no_depth,
                             sample,
                             indirect: clamped,
+                            tiles: !device.tile_programs.is_empty(),
+                            lists: &lists,
                         },
                         &mut device.count,
                     )?;
@@ -1154,7 +1157,7 @@ fn clear_texture_mip(
     let pitch = (t.desc.format.row_bytes(width) as usize).next_multiple_of(256);
     let block_rows = t.desc.format.block_rows(height) as usize;
     let rows = (zeros.length() / pitch).max(1);
-    for layer in 0..t.desc.layers.max(1) {
+    for layer in 0..t.desc.slices(level) {
         for first in (0..block_rows).step_by(rows) {
             let count = rows.min(block_rows - first);
             let y = (first * bh as usize) as u32;

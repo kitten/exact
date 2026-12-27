@@ -287,6 +287,14 @@ fn stage_slots(
             }
             Texture
             | TextureArray
+            | Texture3d
+            | Texture3dUnfilterable
+            | StorageTexture3dWriteRgba16Float
+            | StorageTexture3dWriteR32Float
+            | StorageTexture3dWriteRgba8Unorm
+            | StorageTextureArrayWriteRgba16Float
+            | StorageTextureArrayWriteR32Float
+            | StorageTextureArrayWriteRgba8Unorm
             | DepthTexture
             | TextureUnfilterable
             | TextureUint

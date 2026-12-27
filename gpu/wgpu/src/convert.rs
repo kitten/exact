@@ -83,6 +83,14 @@ pub(crate) fn buffer_usage(u: d::BufferUsage) -> wgpu::BufferUsages {
     }
     out
 }
+pub(crate) fn dimension(shape: d::TextureShape) -> wgpu::TextureViewDimension {
+    match shape {
+        d::TextureShape::D2 => wgpu::TextureViewDimension::D2,
+        d::TextureShape::Array => wgpu::TextureViewDimension::D2Array,
+        d::TextureShape::Volume => wgpu::TextureViewDimension::D3,
+    }
+}
+
 pub(crate) fn texture_usage(u: d::TextureUsage) -> wgpu::TextureUsages {
     let mut out = wgpu::TextureUsages::empty();
     for (a, b) in [
@@ -140,41 +148,36 @@ pub(crate) fn binding(b: &d::BindingLayout) -> wgpu::BindGroupLayoutEntry {
             d::BindingKind::Texture
             | d::BindingKind::DepthTexture
             | d::BindingKind::TextureArray
+            | d::BindingKind::Texture3d
+            | d::BindingKind::Texture3dUnfilterable
             | d::BindingKind::TextureUnfilterable
             | d::BindingKind::TextureUint => wgpu::BindingType::Texture {
                 sample_type: match b.kind {
                     d::BindingKind::DepthTexture => wgpu::TextureSampleType::Depth,
-                    d::BindingKind::TextureUnfilterable => {
+                    d::BindingKind::TextureUnfilterable | d::BindingKind::Texture3dUnfilterable => {
                         wgpu::TextureSampleType::Float { filterable: false }
                     }
                     d::BindingKind::TextureUint => wgpu::TextureSampleType::Uint,
                     _ => wgpu::TextureSampleType::Float { filterable: true },
                 },
-                view_dimension: if b.kind == d::BindingKind::TextureArray {
-                    wgpu::TextureViewDimension::D2Array
-                } else {
-                    wgpu::TextureViewDimension::D2
-                },
+                view_dimension: dimension(b.kind.texture_shape()),
                 multisampled: false,
             },
-            d::BindingKind::StorageTextureWriteRgba16Float
+            d::BindingKind::StorageTexture3dWriteRgba16Float
+            | d::BindingKind::StorageTexture3dWriteR32Float
+            | d::BindingKind::StorageTexture3dWriteRgba8Unorm
+            | d::BindingKind::StorageTextureArrayWriteRgba16Float
+            | d::BindingKind::StorageTextureArrayWriteR32Float
+            | d::BindingKind::StorageTextureArrayWriteRgba8Unorm
+            | d::BindingKind::StorageTextureWriteRgba16Float
             | d::BindingKind::StorageTextureWriteR32Float
             | d::BindingKind::StorageTextureWriteR32Uint
             | d::BindingKind::StorageTextureWriteRg16Float
             | d::BindingKind::StorageTextureWriteR8Unorm
             | d::BindingKind::StorageTextureWriteRgba8Unorm => wgpu::BindingType::StorageTexture {
                 access: wgpu::StorageTextureAccess::WriteOnly,
-                format: match b.kind {
-                    d::BindingKind::StorageTextureWriteRgba16Float => {
-                        wgpu::TextureFormat::Rgba16Float
-                    }
-                    d::BindingKind::StorageTextureWriteR32Float => wgpu::TextureFormat::R32Float,
-                    d::BindingKind::StorageTextureWriteR32Uint => wgpu::TextureFormat::R32Uint,
-                    d::BindingKind::StorageTextureWriteRg16Float => wgpu::TextureFormat::Rg16Float,
-                    d::BindingKind::StorageTextureWriteR8Unorm => wgpu::TextureFormat::R8Unorm,
-                    _ => wgpu::TextureFormat::Rgba8Unorm,
-                },
-                view_dimension: wgpu::TextureViewDimension::D2,
+                format: format(b.kind.storage_format().expect("storage binding")),
+                view_dimension: dimension(b.kind.texture_shape()),
             },
             d::BindingKind::Sampler => {
                 wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)

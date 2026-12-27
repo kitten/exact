@@ -537,21 +537,22 @@ export class RingDevice {
           usage&32?'storage buffer bytes':'buffer bytes');
       }
       if(c.name==='CreateTexture'||mipCommands&&c.name==='CreateMipTexture') {
-        const d=c.desc,side=Math.max(d.size.width,d.size.height);
+        const d=c.desc,volume=!!(d.usage&64),side=Math.max(d.size.width,d.size.height,volume?d.layers:1);
+        if(volume&&(!d.layers||d.samples.tag!==1||d.usage&24||blockSize(d.format.name)>1||d.format.name==='Depth32Float'))fail('invalid volume texture');
         if(mipCommands) {
           d.mips=c.levels??1;
           if(d.mips<1||d.mips>Math.floor(Math.log2(side))+1||(d.mips>1&&d.samples.tag!==1))fail('texture mip count; fix: supply a single-sample mip chain');
         }
         textureUsage(d.usage,globalThis.GPUTextureUsage);
-        within(side,limits.maxTextureDimension2D,'pixels per texture side');
-        within(d.layers,limits.maxTextureArrayLayers,'texture layers');
+        within(side,volume?limits.maxTextureDimension3D:limits.maxTextureDimension2D,'pixels per texture side');
+        if(!volume)within(d.layers,limits.maxTextureArrayLayers,'texture layers');
       }
       if(c.name==='WriteTexture'||(mipCommands&&c.name==='WriteTextureMip')) {
         const d=desc('Texture',c.texture),r=c.region,mip=mipCommands?(c.mip??0):0,side=n=>Math.max(1,Math.floor(n/2**mip));
         const bs=blockSize(d.format.name),bpb=blockBytes(d.format.name),row=Math.ceil(r.width/bs)*bpb,rows=Math.ceil(r.height/bs);
         if(mipCommands&&c.name==='WriteTextureMip') {
           if(!(d.usage&2)||d.samples.tag!==1||d.format.name==='Depth32Float')fail('texture write usage; fix: use a single sample color COPY_DST texture');
-          if(c.mip>=(d.mips??1)||c.layer>=Math.max(1,d.layers)||!r.width||!r.height||r.x+r.width>side(d.size.width)||r.y+r.height>side(d.size.height))fail('texture mip bounds; fix: write inside an allocated level and layer');
+          if(c.mip>=(d.mips??1)||c.layer>=(d.usage&64?side(d.layers):Math.max(1,d.layers))||!r.width||!r.height||r.x+r.width>side(d.size.width)||r.y+r.height>side(d.size.height))fail('texture mip bounds; fix: write inside an allocated level and layer');
           if(c.bytes_per_row<row||c.bytes.length<c.bytes_per_row*(rows-1)+row)fail('texture mip rows; fix: supply complete rows');
         }
         if(bs>1&&(r.x%bs||r.y%bs||(r.width%bs&&r.x+r.width!==side(d.size.width))||(r.height%bs&&r.y+r.height!==side(d.size.height))))fail('compressed texture write alignment; fix: align region origin and interior extent to block size');
@@ -797,8 +798,8 @@ export class RingDevice {
         if(d.usage&2)this.#uploadPool(buffer,size);
         return buffer;
       }
-      case 'CreateTexture':case mipCommands&&'CreateMipTexture':return this.#raw.createTexture({size:{...d.size,depthOrArrayLayers:d.layers||1},...(mipCommands?{mipLevelCount:c.levels??1}:{}),format:format(d.format),sampleCount:d.samples.tag,usage:textureUsage(d.usage,globalThis.GPUTextureUsage)});
-      case 'CreateTextureView':{const t=this.#lookup('Texture',c.texture,staged);return t.value.createView(t.desc.layers?{dimension:'2d-array'}:undefined);}
+      case 'CreateTexture':case mipCommands&&'CreateMipTexture':return this.#raw.createTexture({...(d.usage&64?{dimension:'3d'}:{}),size:{...d.size,depthOrArrayLayers:d.layers||1},...(mipCommands?{mipLevelCount:c.levels??1}:{}),format:format(d.format),sampleCount:d.samples.tag,usage:textureUsage(d.usage,globalThis.GPUTextureUsage)});
+      case 'CreateTextureView':{const t=this.#lookup('Texture',c.texture,staged);return t.value.createView(t.desc.layers?{dimension:t.desc.usage&64?'3d':'2d-array'}:undefined);}
       case 'CreateSampler':return this.#raw.createSampler({addressModeU:choice(d.address),addressModeV:choice(d.address),addressModeW:choice(d.address),magFilter:choice(d.mag),minFilter:choice(d.min),mipmapFilter:choice(d.mipmap),compare:d.compare?choice(d.compare):undefined});
       case 'CreateAnisotropicSampler':return this.#raw.createSampler({addressModeU:choice(d.address),addressModeV:choice(d.address),addressModeW:choice(d.address),magFilter:choice(d.mag),minFilter:choice(d.min),mipmapFilter:choice(d.mipmap),compare:d.compare?choice(d.compare):undefined,maxAnisotropy:c.anisotropy});
       case 'CreateShaderModule':return this.#raw.createShaderModule({code:text(c.source)});
@@ -806,13 +807,16 @@ export class RingDevice {
         const b={binding:e.binding,visibility:e.visibility.name==='VertexFragment'?3:e.visibility.name==='Vertex'?1:e.visibility.name==='Fragment'?2:computeCommands&&e.visibility.name==='Compute'?4:fail('binding visibility')};
         switch(e.kind.name){
           case 'Uniform':b.buffer={type:'uniform'};break;case 'StorageRead':b.buffer={type:'read-only-storage'};break;
+          case 'Texture3d':b.texture={sampleType:'float',viewDimension:'3d'};break;
           case 'Texture':b.texture={sampleType:'float'};break;case 'DepthTexture':b.texture={sampleType:'depth'};break;case 'TextureArray':b.texture={sampleType:'float',viewDimension:'2d-array'};break;
           case 'Sampler':b.sampler={type:'filtering'};break;case 'ComparisonSampler':b.sampler={type:'comparison'};break;
           default:if(computeCommands){
             if(e.kind.name==='StorageReadWrite')b.buffer={type:'storage'};
-            else if(e.kind.name==='StorageTextureWriteRgba16Float')b.storageTexture={access:'write-only',format:'rgba16float'};
-            else if(e.kind.name==='StorageTextureWriteR32Float')b.storageTexture={access:'write-only',format:'r32float'};
-            else if(e.kind.name==='StorageTextureWriteRgba8Unorm')b.storageTexture={access:'write-only',format:'rgba8unorm'};
+            else if(e.kind.name.startsWith('StorageTexture')){
+              const [shape,format]=e.kind.name.slice('StorageTexture'.length).split('Write');
+              b.storageTexture={access:'write-only',format:format.toLowerCase(),...(shape?{viewDimension:shape==='3d'?'3d':'2d-array'}:{})};
+            }
+            else if(e.kind.name==='Texture3dUnfilterable')b.texture={sampleType:'unfilterable-float',viewDimension:'3d'};
             else if(e.kind.name==='TextureUnfilterable')b.texture={sampleType:'unfilterable-float'};
             else if(e.kind.name==='TextureUint')b.texture={sampleType:'uint'};
             else fail('binding kind');
@@ -835,7 +839,7 @@ export class RingDevice {
         primitive:{topology:choice(d.topology),stripIndexFormat:d.strip_index?choice(d.strip_index):undefined,cullMode:choice(d.cull),frontFace:choice(d.front)},multisample:{count:d.samples.tag},
       });
       default:if(computeCommands){
-        if(c.name==='CreateTextureViewMip'){const t=this.#lookup('Texture',c.texture,staged);return t.value.createView({...(t.desc.layers?{dimension:'2d-array'}:{}),baseMipLevel:c.base_mip,mipLevelCount:c.mip_count});}
+        if(c.name==='CreateTextureViewMip'){const t=this.#lookup('Texture',c.texture,staged);return t.value.createView({...(t.desc.layers?{dimension:t.desc.usage&64?'3d':'2d-array'}:{}),baseMipLevel:c.base_mip,mipLevelCount:c.mip_count});}
         if(c.name==='CreateComputePipeline')return this.#raw.createComputePipelineAsync({layout:get('PipelineLayout',d.layout),compute:{module:get('ShaderModule',d.shader),entryPoint:text(d.entry)}});
       }fail('creation command');
     }

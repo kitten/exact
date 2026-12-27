@@ -111,6 +111,8 @@ pub fn binding_kind_compatible(layout_kind: BindingKind, reflected_kind: Binding
     layout_kind == reflected_kind
         || (reflected_kind == BindingKind::TextureUnfilterable
             && layout_kind == BindingKind::Texture)
+        || (reflected_kind == BindingKind::Texture3dUnfilterable
+            && layout_kind == BindingKind::Texture3d)
 }
 
 enum VertexMatch {

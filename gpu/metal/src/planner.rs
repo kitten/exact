@@ -74,6 +74,11 @@ impl Access {
                         }
                     }
                 }
+                MultiDrawIndirectCount(h, _, count, ..)
+                | MultiDrawIndexedIndirectCount(h, _, count, ..) => {
+                    self.reads.push(buffer(r.buffer(h.index)));
+                    self.reads.push(buffer(r.buffer(count.index)));
+                }
                 SetIndexBuffer(h, ..)
                 | SetVertexBuffer(_, h, ..)
                 | DrawIndirect(h, _)
