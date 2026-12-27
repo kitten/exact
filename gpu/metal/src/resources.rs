@@ -66,6 +66,8 @@ pub(super) struct Pipeline {
     #[cfg(target_os = "macos")]
     pub mesh: Option<&'static MeshProgram>,
     pub state: Obj<dyn MTLRenderPipelineState>,
+    pub counted: Option<Retained<MTLRenderPipelineDescriptor>>,
+    pub counted_state: std::cell::OnceCell<Obj<dyn MTLRenderPipelineState>>,
     pub depth: Option<Obj<dyn MTLDepthStencilState>>,
     pub desc: PipelineDesc,
     pub stages: Vec<MetalStageSlots>,
@@ -79,6 +81,7 @@ pub(super) struct StagedResources {
 struct PreparedPipeline {
     #[cfg(target_os = "macos")]
     mesh: Option<&'static MeshProgram>,
+    counted: Option<Retained<MTLRenderPipelineDescriptor>>,
     archive_key: Option<([u8; 32], archive::PipelineKey)>,
     descriptor: Retained<MTLRenderPipelineDescriptor>,
     depth: Option<Obj<dyn MTLDepthStencilState>>,
@@ -103,6 +106,8 @@ impl StagedResources {
             (Kind::RenderPipeline as u32, id),
             Object::Pipeline(Box::new(Pipeline {
                 state,
+                counted: prepared.counted,
+                counted_state: Default::default(),
                 #[cfg(target_os = "macos")]
                 mesh: prepared.mesh,
                 depth: prepared.depth,
@@ -347,7 +352,9 @@ impl MetalDevice {
                                     .capabilities
                                     .contains(Capabilities::MULTI_DRAW_INDIRECT_COUNT)
                                 {
-                                    prepared.descriptor.setSupportIndirectCommandBuffers(true);
+                                    // Some fragment functions cannot use ICBs. Only
+                                    // compile the extra variant on its first counted draw.
+                                    prepared.counted = Some(prepared.descriptor.clone());
                                 }
                                 #[cfg(target_os = "macos")]
                                 {
@@ -592,6 +599,7 @@ fn prepare_pipeline(
     Ok(PreparedPipeline {
         #[cfg(target_os = "macos")]
         mesh: None,
+        counted: None,
         archive_key: None,
         descriptor: desc,
         depth,

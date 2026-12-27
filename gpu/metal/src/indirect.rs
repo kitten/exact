@@ -232,12 +232,26 @@ pub(super) fn prepare_counted(
     device.count.encoders_opened(1);
     enc.setComputePipelineState(device.indirect.encode.as_ref().unwrap());
     let mut index = None;
-    let mut topology = None;
+    let mut pipeline = None;
     for cmd in commands {
         match cmd {
-            SetPipeline(h) => topology = Some(primitive(r.pipeline(h.index).desc.topology)),
+            SetPipeline(h) => pipeline = Some(r.pipeline(h.index)),
             SetIndexBuffer(h, f, o, size) => index = Some((h, *f, *o, *size)),
             MultiDrawIndexedIndirectCount(args, o, count, co, max) => {
+                let p = pipeline.expect("validated pipeline");
+                #[cfg(target_os = "macos")]
+                if p.mesh.is_some() {
+                    return Err("mesh pipeline requires DrawIndirect".into());
+                }
+                if p.counted_state.get().is_none() {
+                    use objc2_foundation::NSCopying;
+                    let variant = p.counted.as_ref().expect("counted draws granted").copy();
+                    variant.setSupportIndirectCommandBuffers(true);
+                    let state = archive::pipeline(device.archive.as_ref(), &device.raw, &variant)
+                        .map_err(|e| ffi::error_text(Some(&e)))?;
+                    p.counted_state.set(state).expect("fresh ICB pipeline");
+                    device.count.pipelines_created(1);
+                }
                 let (h, f, offset, size) = index.expect("validated index slice");
                 let width = index_bytes(f);
                 let list = ffi::indexed_commands(&device.raw, &enc, *max)?;
@@ -248,7 +262,7 @@ pub(super) fn prepare_counted(
                 let limits = [
                     *max,
                     (size / width).min(u32::MAX as u64) as u32,
-                    topology.expect("validated pipeline").0 as u32,
+                    primitive(p.desc.topology).0 as u32,
                     width as u32,
                 ];
                 ffi::compute_set_bytes(&enc, 4, &limits);

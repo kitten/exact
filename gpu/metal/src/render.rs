@@ -112,7 +112,7 @@ pub(super) fn render(
                     continue;
                 }
                 let p = r.pipeline(h.index);
-                enc.setRenderPipelineState(&p.state);
+                enc.setRenderPipelineState(p.counted_state.get().unwrap_or(&p.state));
                 count.pipeline_sets(1);
                 enc.setFrontFacingWinding(match p.desc.front {
                     FrontFace::Ccw => MTLWinding::CounterClockwise,
