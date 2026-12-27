@@ -4,18 +4,21 @@ use crate::{
 };
 use ash::vk;
 use exact_gpu_device::*;
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    rc::Rc,
+};
 
 const CHUNK: usize = 1 << 20;
 
-/// Idle staging chunks by size. Each size keeps at most three times its count in the last
+/// Rings of persistently mapped staging pages by size. Each size keeps at most three times its count in the last
 /// accepted upload frame (LLP 1187 D2); a chunk returns only after its submission completed.
 #[derive(Default)]
 pub(super) struct Belt {
     pub readback: bool,
     #[cfg(any(test, feature = "readback-reuse"))]
     pub spare: Option<(ReadbackId, Vec<u8>)>,
-    idle: BTreeMap<u64, Vec<ffi::Buffer>>,
+    idle: BTreeMap<u64, VecDeque<ffi::Buffer>>,
     pub quota: BTreeMap<u64, usize>,
 }
 
@@ -118,7 +121,7 @@ impl Belt {
             self.idle
                 .entry(chunk.buffer.size)
                 .or_default()
-                .push(chunk.buffer);
+                .push_back(chunk.buffer);
         }
         self.trim();
         replies
@@ -145,11 +148,11 @@ impl Belt {
     }
 
     pub fn abort(&mut self, transfers: Transfers) {
-        for chunk in transfers.chunks.into_iter().filter(|c| c.recycled) {
+        for chunk in transfers.chunks.into_iter().rev().filter(|c| c.recycled) {
             self.idle
                 .entry(chunk.buffer.size)
                 .or_default()
-                .push(chunk.buffer);
+                .push_front(chunk.buffer);
         }
     }
 }
@@ -177,7 +180,10 @@ impl Transfers {
                     .ok_or_else(|| {
                         "Vulkan staging size limit; fix: split large uploads".to_string()
                     })?;
-                let candidate = belt.idle.get_mut(&(size as u64)).and_then(Vec::pop);
+                let candidate = belt
+                    .idle
+                    .get_mut(&(size as u64))
+                    .and_then(VecDeque::pop_front);
                 let recycled = candidate.is_some();
                 let buffer = match candidate {
                     Some(buffer) => buffer,

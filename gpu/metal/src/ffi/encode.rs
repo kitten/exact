@@ -58,57 +58,71 @@ pub(crate) fn zero(buffer: &ProtocolObject<dyn MTLBuffer>) -> Result<(), &'stati
     Ok(())
 }
 
-#[inline]
-pub(crate) fn write(
-    buffer: &ProtocolObject<dyn MTLBuffer>,
-    offset: usize,
-    bytes: &[u8],
-) -> Result<(), &'static str> {
-    write_rows(
-        buffer,
-        offset,
-        bytes.len(),
-        bytes,
-        bytes.len(),
-        bytes.len(),
-        1,
-    )
+/// The retained shared allocation keeps its CPU address valid across submissions.
+/// Only the encoding thread writes, and only after the previous owner retires.
+#[derive(Clone)]
+pub(crate) struct Upload {
+    buffer: Obj<dyn MTLBuffer>,
+    base: NonNull<u8>,
+    len: usize,
 }
 
-#[inline]
-pub(crate) fn write_rows(
-    buffer: &ProtocolObject<dyn MTLBuffer>,
-    offset: usize,
-    pitch: usize,
-    src: &[u8],
-    src_pitch: usize,
-    row: usize,
-    count: usize,
-) -> Result<(), &'static str> {
-    if count == 0 || row == 0 {
-        return Ok(());
+impl Upload {
+    pub fn new(buffer: Obj<dyn MTLBuffer>) -> Result<Self, &'static str> {
+        Ok(Self {
+            base: contents(&buffer)?,
+            len: buffer.length(),
+            buffer,
+        })
     }
-    let len = buffer.length();
-    let dst_bytes = pitch.checked_mul(count).expect("row staging overflow");
-    let src_end = (count - 1)
-        .checked_mul(src_pitch)
-        .and_then(|n| n.checked_add(row));
-    assert!(row <= pitch && row <= src_pitch && offset <= len && dst_bytes <= len - offset);
-    assert!(src_end.is_some_and(|n| n <= src.len()));
-    let base = contents(buffer)?.as_ptr();
-    // SAFETY: validated bounds; `base` points to disjoint staging storage owned until commit.
-    unsafe {
-        let dst = base.add(offset);
-        if pitch == src_pitch && row == pitch {
-            dst.copy_from_nonoverlapping(src.as_ptr(), dst_bytes);
-        } else {
-            for y in 0..count {
-                dst.add(y * pitch)
-                    .copy_from_nonoverlapping(src.as_ptr().add(y * src_pitch), row);
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn buffer(&self) -> &Obj<dyn MTLBuffer> {
+        &self.buffer
+    }
+
+    #[inline]
+    pub(crate) fn write(&self, offset: usize, bytes: &[u8]) {
+        self.write_rows(offset, bytes.len(), bytes, bytes.len(), bytes.len(), 1)
+    }
+
+    #[inline]
+    pub(crate) fn write_rows(
+        &self,
+        offset: usize,
+        pitch: usize,
+        src: &[u8],
+        src_pitch: usize,
+        row: usize,
+        count: usize,
+    ) {
+        if count == 0 || row == 0 {
+            return;
+        }
+        let len = self.len;
+        let dst_bytes = pitch.checked_mul(count).expect("row staging overflow");
+        let src_end = (count - 1)
+            .checked_mul(src_pitch)
+            .and_then(|n| n.checked_add(row));
+        assert!(row <= pitch && row <= src_pitch && offset <= len && dst_bytes <= len - offset);
+        assert!(src_end.is_some_and(|n| n <= src.len()));
+        let base = self.base.as_ptr();
+        // SAFETY: validated bounds; `base` points to disjoint staging storage owned until commit.
+        unsafe {
+            let dst = base.add(offset);
+            if pitch == src_pitch && row == pitch {
+                dst.copy_from_nonoverlapping(src.as_ptr(), dst_bytes);
+            } else {
+                for y in 0..count {
+                    dst.add(y * pitch)
+                        .copy_from_nonoverlapping(src.as_ptr().add(y * src_pitch), row);
+                }
             }
         }
     }
-    Ok(())
 }
 
 pub(crate) fn read(
