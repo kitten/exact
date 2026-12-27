@@ -72,3 +72,23 @@ kernel void exact_encode_draws(
             (device const uint*)indices + a.firstIndex,
             a.instanceCount, a.baseVertex, a.firstInstance);
 }
+
+// Direct texture and sampler arguments require ordinary indirect draws.
+// Mask inactive records on the GPU without reading the count on the host.
+kernel void exact_mask_draws(
+    device const uint* src [[buffer(0)]],
+    device const uint* count [[buffer(1)]],
+    device uint* dst [[buffer(3)]],
+    constant uint4& limits [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i >= limits.x) return;
+    if (limits.w == 0) {
+        ((device VertexArgs*)dst)[i] = i < count[0]
+            ? ((device const VertexArgs*)src)[i] : VertexArgs{};
+    } else {
+        IndirectArgs a = i < count[0] ? ((device const IndirectArgs*)src)[i] : IndirectArgs{};
+        if (ulong(a.firstIndex) + a.indexCount > limits.y) a = IndirectArgs{};
+        ((device IndirectArgs*)dst)[i] = a;
+    }
+}

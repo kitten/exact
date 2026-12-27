@@ -354,9 +354,10 @@ impl MetalDevice {
                                     .table
                                     .capabilities
                                     .contains(Capabilities::MULTI_DRAW_INDIRECT_COUNT)
+                                    // ICBs forbid direct textures and samplers in either stage.
+                                    && prepared.stages.iter().flat_map(|s| &s.bindings)
+                                        .all(|b| b.texture.is_none() && b.sampler.is_none())
                                 {
-                                    // Some fragment functions cannot use ICBs. Only
-                                    // compile the extra variant on its first counted draw.
                                     prepared.counted = Some(prepared.descriptor.clone());
                                 }
                                 #[cfg(target_os = "macos")]

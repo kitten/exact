@@ -357,12 +357,13 @@ pub(crate) fn draw(
                     );
                 }
             }
-            Command::DrawIndirect(h, o) => enc.drawPrimitives_indirectBuffer_indirectBufferOffset(
-                primitive,
-                resources.buffer(h.index),
-                *o as usize,
-            ),
-            Command::DrawIndexedIndirect(h, o) => {
+            Command::DrawIndirect(h, o) | Command::MultiDrawIndirectCount(h, o, ..) => {
+                let (buf, offset) =
+                    indirect_clamped.unwrap_or_else(|| (&**resources.buffer(h.index), *o as usize));
+                enc.drawPrimitives_indirectBuffer_indirectBufferOffset(primitive, buf, offset);
+            }
+            Command::DrawIndexedIndirect(h, o)
+            | Command::MultiDrawIndexedIndirectCount(h, o, ..) => {
                 let (idx_buf, f, idx_off) = index.expect("validated index buffer");
                 let ty = match f {
                     IndexFormat::Uint16 => MTLIndexType::UInt16,

@@ -1068,3 +1068,80 @@ fn counted_indexed_and_nonindexed_match_individual_draws() {
         }
     }
 }
+
+#[allow(dead_code)]
+#[path = "../../wgpu/tests/fixtures/arrays.rs"]
+mod arrays;
+
+#[test]
+fn counted_draws_sample_direct_texture_and_sampler() {
+    let caps = Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::MULTI_DRAW_INDIRECT_COUNT;
+    if !MetalDevice::supported_capabilities()
+        .unwrap()
+        .contains(caps)
+    {
+        return;
+    }
+    let rec = bake(&[arrays::frame(2, 1, arrays::SHADER)]);
+    for indexed in [false, true] {
+        for count in [0u32, 1, 2, u32::MAX] {
+            let mut frame = rec.frames[0].clone();
+            let buf = arrays::h(0);
+            let offset = frame.bytes.len() as u32;
+            // Only the second record can draw. The first exceeds the index
+            // slice or has zero vertices. Indices follow both records.
+            let words = if indexed {
+                [count, 3, 1, 3, 0, 0, 3, 1, 0, 0, 0, 0, 1, 2]
+            } else {
+                [count, 0, 1, 0, 0, 3, 1, 0, 0, 0, 0, 0, 0, 0]
+            };
+            for word in words {
+                frame.bytes.extend(word.to_le_bytes());
+            }
+            frame.commands.splice(
+                0..0,
+                [
+                    Command::CreateBuffer(
+                        buf,
+                        BufferDesc {
+                            size: 56,
+                            usage: BufferUsage::COPY_DST
+                                | BufferUsage::INDIRECT
+                                | BufferUsage::INDEX,
+                        },
+                    ),
+                    Command::WriteBuffer {
+                        buffer: buf,
+                        offset: 0,
+                        bytes: ByteRange { offset, length: 56 },
+                    },
+                ],
+            );
+            let pos = frame
+                .commands
+                .iter()
+                .position(|c| matches!(c, Command::Draw(..)))
+                .unwrap();
+            if indexed {
+                frame.commands.splice(
+                    pos..=pos,
+                    [
+                        Command::SetIndexBuffer(buf, IndexFormat::Uint32, 44, 12),
+                        Command::MultiDrawIndexedIndirectCount(buf, 4, buf, 0, 2),
+                    ],
+                );
+            } else {
+                frame.commands[pos] = Command::MultiDrawIndirectCount(buf, 4, buf, 0, 2);
+            }
+            let mut device = MetalDevice::new(caps).unwrap();
+            device.register_shaders(rec.metal_variants.clone()).unwrap();
+            let pixels = readback_bytes(&replay(&mut device, &[frame]), 1);
+            let expected = if count < 2 { [0; 4] } else { [0, 255, 0, 255] };
+            assert_eq!(
+                pixels,
+                expected.repeat(16),
+                "indexed={indexed} count={count}"
+            );
+        }
+    }
+}

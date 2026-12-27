@@ -1,7 +1,7 @@
 use super::*;
 pub(super) struct PassContext<'a> {
     pub tiles: bool,
-    pub lists: &'a [Obj<dyn MTLIndirectCommandBuffer>],
+    pub lists: &'a [indirect::Counted],
     pub no_depth: Option<&'a ProtocolObject<dyn MTLDepthStencilState>>,
     pub sample: Option<(&'a ProtocolObject<dyn MTLCounterSampleBuffer>, usize, usize)>,
     pub indirect: Option<indirect::PassIndirect<'a>>,
@@ -283,8 +283,25 @@ pub(super) fn render(
                 {
                     let indices = matches!(c, Command::MultiDrawIndexedIndirectCount(..))
                         .then(|| index_buffer.expect("validated index buffer").0);
-                    ffi::execute_counted(&enc, lists.next().expect("prepared ICB"), indices, *max);
-                    count.draws(1);
+                    match lists.next().expect("prepared counted draw") {
+                        indirect::Counted::Commands(list) => {
+                            ffi::execute_counted(&enc, list, indices, *max);
+                            count.draws(1);
+                        }
+                        indirect::Counted::Arguments(args, stride) => {
+                            for i in 0..*max as usize {
+                                ffi::draw(
+                                    &enc,
+                                    topology,
+                                    c,
+                                    index_buffer,
+                                    Some((args, i * stride)),
+                                    r,
+                                );
+                                count.draws(1);
+                            }
+                        }
+                    }
                     continue;
                 }
                 let clamped = if matches!(c, Command::DrawIndexedIndirect(..)) {

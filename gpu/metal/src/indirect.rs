@@ -27,6 +27,7 @@ pub(super) struct PassIndirect<'a> {
 /// Frames with zero `DrawIndexedIndirect` commands touch none of this (P9).
 #[derive(Default)]
 pub(super) struct IndirectClamp {
+    mask: Option<Obj<dyn MTLComputePipelineState>>,
     encode: Option<Obj<dyn MTLComputePipelineState>>,
     pipeline: Option<Obj<dyn MTLComputePipelineState>>,
     free: Vec<Obj<dyn MTLBuffer>>,
@@ -192,12 +193,17 @@ pub(super) fn prepare_pass(
     Ok(Some((buf_index, base_offset, draw_count)))
 }
 
+pub(super) enum Counted {
+    Commands(Obj<dyn MTLIndirectCommandBuffer>),
+    Arguments(Obj<dyn MTLBuffer>, usize),
+}
+
 pub(super) fn prepare_counted(
     device: &mut MetalDevice,
     scope: &ffi::EncoderScope<'_>,
     commands: &[Command],
     staged: &Map,
-) -> Result<Vec<Obj<dyn MTLIndirectCommandBuffer>>, String> {
+) -> Result<Vec<Counted>, String> {
     use Command::*;
     let mut lists = Vec::new();
     if !device
@@ -213,15 +219,6 @@ pub(super) fn prepare_counted(
     {
         return Ok(lists);
     }
-    if device.indirect.encode.is_none() {
-        device.indirect.encode = Some(ffi::load_clamp_pipeline(
-            &device.raw,
-            CLAMP_METALLIB,
-            "exact_encode_draws",
-        )?);
-        device.count.libraries_loaded(1);
-        device.count.pipelines_created(1);
-    }
     let r = Resources {
         live: &device.resources,
         staged,
@@ -233,7 +230,6 @@ pub(super) fn prepare_counted(
             .ok_or("Metal counted draw encoder allocation failed")?,
     );
     device.count.encoders_opened(1);
-    enc.setComputePipelineState(device.indirect.encode.as_ref().unwrap());
     let mut index = None;
     let mut pipeline = None;
     for cmd in commands {
@@ -247,9 +243,11 @@ pub(super) fn prepare_counted(
                 if p.mesh.is_some() {
                     return Err("mesh pipeline requires DrawIndirect".into());
                 }
-                if p.counted_state.get().is_none() {
+                if let Some(desc) = &p.counted
+                    && p.counted_state.get().is_none()
+                {
                     use objc2_foundation::NSCopying;
-                    let variant = p.counted.as_ref().expect("counted draws granted").copy();
+                    let variant = desc.copy();
                     variant.setSupportIndirectCommandBuffers(true);
                     let state = archive::pipeline(device.archive.as_ref(), &device.raw, &variant)
                         .map_err(|e| ffi::error_text(Some(&e)))?;
@@ -257,7 +255,26 @@ pub(super) fn prepare_counted(
                     device.count.pipelines_created(1);
                 }
                 let indexed = matches!(cmd, MultiDrawIndexedIndirectCount(..));
-                let list = ffi::counted_commands(&device.raw, &enc, *max, indexed)?;
+                let icb = p.counted.is_some();
+                let (kernel, name) = if icb {
+                    (&mut device.indirect.encode, "exact_encode_draws")
+                } else {
+                    (&mut device.indirect.mask, "exact_mask_draws")
+                };
+                if kernel.is_none() {
+                    *kernel = Some(ffi::load_clamp_pipeline(&device.raw, CLAMP_METALLIB, name)?);
+                    device.count.libraries_loaded(1);
+                    device.count.pipelines_created(1);
+                }
+                enc.setComputePipelineState(kernel.as_ref().unwrap());
+                let list = if icb {
+                    Counted::Commands(ffi::counted_commands(&device.raw, &enc, *max, indexed)?)
+                } else {
+                    let stride = if indexed { INDIRECT_ARGS_BYTES } else { 16 };
+                    let args = ffi::private_buffer(&device.raw, *max as usize * stride)?;
+                    ffi::compute_set_buffer(&enc, 3, &args, 0);
+                    Counted::Arguments(args, stride)
+                };
                 device.count.allocations(1);
                 ffi::compute_set_buffer(&enc, 0, r.buffer(args.index), *o as usize);
                 ffi::compute_set_buffer(&enc, 1, r.buffer(count.index), *co as usize);
