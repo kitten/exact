@@ -18,6 +18,8 @@ pub(super) use atlas::*;
 mod encode;
 mod link;
 mod present;
+mod rate;
+pub(super) use rate::*;
 mod timestamps;
 pub(super) use compute::*;
 use encode::contents;

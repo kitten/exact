@@ -207,6 +207,16 @@ pub(crate) fn binding_kind(
                     },
                 ) if !volume => TextureUint,
                 (false, ImageClass::Depth { multi: false }) if !volume => DepthTexture,
+                #[cfg(not(target_arch = "wasm32"))]
+                (
+                    false,
+                    ImageClass::Storage {
+                        format: StorageFormat::R64Uint,
+                        access,
+                    },
+                ) if !volume && access.contains(StorageAccess::ATOMIC) => {
+                    StorageTextureAtomicR64Uint
+                }
                 (array, ImageClass::Storage { format, access }) => {
                     if access.contains(StorageAccess::LOAD) {
                         return Err(Some(

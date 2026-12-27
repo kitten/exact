@@ -4,16 +4,19 @@ use std::{fs, path::Path};
 // Base Vulkan FFI (96) + LLP 1226.002 present drawer (13) + LLP 1232.001 timestamps/transients/adapter (11) + LLP 1232.002 compute FFI (5).
 const BASE: usize = 125;
 // LLP 1187.003 adds two production call sites and five driver-fixture calls.
-const SCOPED: [(&str, usize); 7] = [
+const SCOPED: [(&str, usize); 10] = [
     ("src/ffi.rs", 12), // Includes the original eleven loader calls.
     ("src/ffi/provider.rs", 1),
     ("src/ffi/borrowed.rs", 0),
     ("src/ffi/provider/tests.rs", 4),
     ("src/ffi/borrowed/tests.rs", 1),
     ("src/ffi/mesh_pipeline.rs", 3), // Registration, feature query and mesh draw.
+    ("src/ffi/rate.rs", 1),          // Enumerate supported fragment shading rates.
     ("src/ffi/copies.rs", 9),        // Eight existing calls and counted draws.
+    ("src/ffi/encode.rs", 14),       // Thirteen existing calls and the alias barrier.
+    ("src/ffi/resources.rs", 9),     // Eight existing calls and the alias format query.
 ];
-const CEILING: usize = BASE + 2 + 5 + 3 + 1;
+const CEILING: usize = BASE + 2 + 5 + 3 + 1 + 1 + 2;
 
 fn blocks(path: &Path, source: &str) -> Result<usize, String> {
     let ffi = path == Path::new("src/ffi.rs") || path.starts_with("src/ffi");
@@ -99,7 +102,7 @@ fn unsafe_code_stays_in_the_ffi_module() {
         outside_scoped -= count;
     }
     assert!(
-        outside_scoped <= BASE - 11 - 8,
+        outside_scoped <= BASE - 11 - 8 - 13 - 8,
         "ordinary executor exceeds its existing allowance"
     );
     let fragment = ["unsafe", "{ run() }"].join(" ");

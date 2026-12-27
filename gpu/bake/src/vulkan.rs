@@ -140,6 +140,9 @@ pub(crate) fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String
         capabilities: Some(
             [
                 Capability::Shader,
+                Capability::Int64,
+                Capability::Int64Atomics,
+                Capability::Int64ImageEXT,
                 Capability::GroupNonUniform,
                 Capability::GroupNonUniformVote,
                 Capability::GroupNonUniformArithmetic,
@@ -215,6 +218,58 @@ mod tests {
         assert!(exact_gpu_manifest::vulkan::spirv_uses_subgroups(
             &modules[0]
         ));
+    }
+
+    fn visibility_modules(shader: Shader) -> BakedVulkanShader {
+        let mut artifact = BakedVulkanShader {
+            modules: translate_modules(&shader).unwrap(),
+            reflection: shader.reflection,
+            interfaces: interfaces(&shader.module).unwrap(),
+            vertex_layouts: vec![],
+            manifest_sha256: [0; 32],
+        };
+        artifact.manifest_sha256 = artifact.digest();
+        artifact.verify().unwrap();
+        artifact
+    }
+
+    #[test]
+    fn packed_visibility_uses_int64_atomics() {
+        let shader = Shader::parse(
+            "@group(0) @binding(0) var<storage,read_write> pixels: array<atomic<u64>>;
+            @compute @workgroup_size(1) fn visibility(@builtin(global_invocation_id) id: vec3u) {
+                atomicMax(&pixels[id.x], (u64(id.y) << 32u) | u64(id.z));
+            }",
+        )
+        .unwrap();
+        let artifact = visibility_modules(shader);
+        assert!(exact_gpu_manifest::vulkan::spirv_uses_int64(
+            &artifact.modules[0]
+        ));
+        assert!(
+            artifact.modules[0]
+                .windows(2)
+                .any(|op| op == [2 << 16 | 17, 12])
+        );
+    }
+
+    #[test]
+    fn visibility_image_atomic64() {
+        let shader = Shader::parse(
+            "@group(0) @binding(0) var pixels: texture_storage_2d<r64uint,atomic>;
+            @compute @workgroup_size(1) fn visibility(@builtin(global_invocation_id) id: vec3u) {
+                textureAtomicMax(pixels, vec2i(id.xy), u64(id.z));
+            }",
+        )
+        .unwrap();
+        let artifact = visibility_modules(shader);
+        assert!(exact_gpu_manifest::vulkan::spirv_uses_image_atomic64(
+            &artifact.modules[0]
+        ));
+        assert_eq!(
+            artifact.reflection.entries[0].bindings[0].kind,
+            exact_gpu_device::BindingKind::StorageTextureAtomicR64Uint
+        );
     }
 
     fn pinned_validator() -> SpirvValidator {

@@ -50,6 +50,9 @@ pub use present::SurfacePlatform;
 use presentation_mode::Mode;
 mod profile;
 mod ranges;
+mod rate;
+mod visibility;
+pub use visibility::VisibilityReduction;
 mod render;
 mod resources;
 mod slots;
@@ -356,6 +359,22 @@ impl<M: Mode> GraphicsQueue<M> {
         let mut checked: BTreeMap<_, BakedVulkanShader> = BTreeMap::new();
         for artifact in artifacts {
             artifact.verify()?;
+            if !self.cx.visibility.supports_image_atomic64()
+                && artifact
+                    .modules
+                    .iter()
+                    .any(|words| exact_gpu_manifest::vulkan::spirv_uses_image_atomic64(words))
+            {
+                return Err("Vulkan compute shader requires R64Uint image atomics. Select a buffer reduction.".into());
+            }
+            if !self.cx.visibility.supports_buffer_atomic64()
+                && artifact
+                    .modules
+                    .iter()
+                    .any(|words| exact_gpu_manifest::vulkan::spirv_uses_int64(words))
+            {
+                return Err("Vulkan compute shader requires 64-bit buffer atomics. Select the 32-bit reduction.".into());
+            }
             preflight::check_shader_capabilities(&artifact, self.capabilities())?;
             let key = artifact.reflection.key;
             let previous = checked
@@ -448,6 +467,11 @@ impl<M: Mode> GraphicsQueue<M> {
         self.launch.registered(&self.cx, entries, self.cache.loaded);
         self.shaders.extend(staged);
         Ok(())
+    }
+
+    /// Recheck after device recovery before choosing the visibility shader.
+    pub fn visibility_reduction(&self) -> VisibilityReduction {
+        self.cx.visibility
     }
 
     pub fn profile(&self) -> Profile {
