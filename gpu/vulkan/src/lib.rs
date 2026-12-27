@@ -177,6 +177,11 @@ pub struct GraphicsQueue<M: Mode> {
 }
 
 impl VulkanDevice {
+    /// Select the dual 32-bit reduction when this is false, including after recovery.
+    pub fn supports_buffer_atomic64(&self) -> bool {
+        self.cx.atomic64
+    }
+
     pub fn new(requested: Capabilities) -> Result<Self, String> {
         Self::open(requested, false, true)
     }
@@ -356,6 +361,14 @@ impl<M: Mode> GraphicsQueue<M> {
         let mut checked: BTreeMap<_, BakedVulkanShader> = BTreeMap::new();
         for artifact in artifacts {
             artifact.verify()?;
+            if !self.cx.atomic64
+                && artifact
+                    .modules
+                    .iter()
+                    .any(|words| exact_gpu_manifest::vulkan::spirv_uses_int64(words))
+            {
+                return Err("Vulkan compute shader requires 64-bit buffer atomics. Select the 32-bit reduction.".into());
+            }
             preflight::check_shader_capabilities(&artifact, self.capabilities())?;
             let key = artifact.reflection.key;
             let previous = checked

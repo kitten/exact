@@ -139,6 +139,8 @@ fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String> {
         capabilities: Some(
             [
                 Capability::Shader,
+                Capability::Int64,
+                Capability::Int64Atomics,
                 Capability::GroupNonUniform,
                 Capability::GroupNonUniformVote,
                 Capability::GroupNonUniformArithmetic,
@@ -202,6 +204,20 @@ mod tests {
         assert!(exact_gpu_manifest::vulkan::spirv_uses_subgroups(
             &modules[0]
         ));
+    }
+
+    #[test]
+    fn packed_visibility_uses_int64_atomics() {
+        let shader = Shader::parse(
+            "@group(0) @binding(0) var<storage,read_write> pixels: array<atomic<u64>>;
+            @compute @workgroup_size(1) fn visibility(@builtin(global_invocation_id) id: vec3u) {
+                atomicMax(&pixels[id.x], (u64(id.y) << 32u) | u64(id.z));
+            }",
+        )
+        .unwrap();
+        let modules = translate_modules(&shader).unwrap();
+        assert!(exact_gpu_manifest::vulkan::spirv_uses_int64(&modules[0]));
+        assert!(modules[0].windows(2).any(|op| op == [2 << 16 | 17, 12]));
     }
 
     fn pinned_validator() -> SpirvValidator {

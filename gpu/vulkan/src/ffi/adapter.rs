@@ -3,6 +3,11 @@ use crate::profile::{Features, Path, Profile};
 use exact_gpu_device::{Capabilities, Capability};
 
 impl VulkanAdapter {
+    /// Whether compute visibility can reduce packed depth and ID in one buffer atomic.
+    pub fn supports_buffer_atomic64(&self) -> bool {
+        self.adapter.atomic64
+    }
+
     /// The capabilities this selected physical device supports.
     pub fn supported_capabilities(&self) -> Capabilities {
         self.adapter.profile.supported_capabilities()
@@ -18,6 +23,7 @@ pub(super) struct Adapter {
     pub properties: vk::PhysicalDeviceProperties,
     pub driver_id: Option<vk::DriverId>,
     pub profile: Profile,
+    pub atomic64: bool,
     pub sampled_indexing: bool,
     pub extended_storage: bool,
     pub max_buffer_size: u64,
@@ -102,6 +108,10 @@ impl Adapter {
             let mut maintenance1 = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
             let mut features = Features::default();
             let mut query = vk::PhysicalDeviceFeatures2::default();
+            let mut atomic64 = vk::PhysicalDeviceShaderAtomicInt64Features::default();
+            if api >= vk::API_VERSION_1_2 || has(khr::shader_atomic_int64::NAME) {
+                query = query.push_next(&mut atomic64);
+            }
             let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default();
             if api >= vk::API_VERSION_1_2 || has(ext::descriptor_indexing::NAME) {
                 query = query.push_next(&mut indexing);
@@ -210,6 +220,8 @@ impl Adapter {
                 properties,
                 driver_id: (about.driver_id.as_raw() != 0).then_some(about.driver_id),
                 profile,
+                atomic64: features.core.shader_int64 != 0
+                    && atomic64.shader_buffer_int64_atomics != 0,
                 extended_storage: features.core.shader_storage_image_extended_formats != 0,
                 sampled_indexing: indexing.shader_sampled_image_array_non_uniform_indexing != 0
                     && features.core.shader_sampled_image_array_dynamic_indexing != 0,
@@ -257,6 +269,11 @@ impl Adapter {
             .storage_buffer16_bit_access(true)
             .uniform_and_storage_buffer16_bit_access(true);
         let mut extensions = p.extensions::<M>();
+        let mut atomic64 = vk::PhysicalDeviceShaderAtomicInt64Features::default()
+            .shader_buffer_int64_atomics(true);
+        if self.atomic64 && p.api_version < vk::API_VERSION_1_2 {
+            extensions.push(khr::shader_atomic_int64::NAME.as_ptr());
+        }
         let program = instance
             .program
             .filter(|_| mesh_pipeline::supported(instance, self));
@@ -290,6 +307,7 @@ impl Adapter {
             }
         }
         let features = vk::PhysicalDeviceFeatures::default()
+            .shader_int64(self.atomic64)
             .robust_buffer_access(true)
             .shader_sampled_image_array_dynamic_indexing(self.sampled_indexing)
             .shader_storage_image_extended_formats(self.extended_storage)
@@ -324,6 +342,9 @@ impl Adapter {
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
             .enabled_features(&features);
+        if self.atomic64 {
+            info = info.push_next(&mut atomic64);
+        }
         if program.is_some() {
             info = info.push_next(&mut mesh);
         }
