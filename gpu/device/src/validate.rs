@@ -179,14 +179,7 @@ fn validate_with<V: Validation>(
 ) -> Result<ResourceChanges, Refusal> {
     let view = TableView {
         base: table,
-        changes: ResourceChanges {
-            generation: table.generation,
-            entries: BTreeMap::new(),
-            #[cfg(debug_assertions)]
-            visited: std::cell::Cell::new(0),
-            #[cfg(debug_assertions)]
-            kept: std::cell::Cell::new(0),
-        },
+        changes: table.unchanged(),
         #[cfg(test)]
         skip_bounds: seeds.skip_bounds,
     };

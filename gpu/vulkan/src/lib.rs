@@ -505,6 +505,22 @@ impl<M: Mode> GraphicsQueue<M> {
         Ok(next)
     }
 
+    /// Validate once. Recording, hazard tracking and completion remain per submission.
+    pub fn prepare(&mut self, frame: Frame) -> Result<CommandTemplate<'_, Self>, Refusal> {
+        self.heed();
+        self.check(&frame)?;
+        CommandTemplate::checked(self, frame, move |device, id, frame| {
+            if let Err(refusal) = device.run(
+                id,
+                frame,
+                Some(device.table.unchanged()),
+                #[cfg(feature = "borrowed-presentation")]
+                None,
+            ) {
+                device.reply(id, ReplyBody::Refused(refusal));
+            }
+        })
+    }
     fn check(&self, frame: &Frame) -> Result<ResourceChanges, Refusal> {
         self.surface_live().map_err(|reason| Refusal {
             command_index: 0,
@@ -803,10 +819,19 @@ impl<M: Mode> GraphicsQueue<M> {
         &mut self,
         id: SubmissionId,
         frame: &Frame,
+        prepared: Option<ResourceChanges>,
         #[cfg(feature = "borrowed-presentation")] target: Option<ffi::borrowed::Target>,
     ) -> Result<(), Refusal> {
         self.heed();
-        let changes = self.check(frame)?;
+        let changes = if let Some(changes) = prepared {
+            self.surface_live().map_err(|reason| Refusal {
+                command_index: 0,
+                reason,
+            })?;
+            changes
+        } else {
+            self.check(frame)?
+        };
         lap!(self.cx, Check);
         #[cfg(debug_assertions)]
         {
@@ -959,6 +984,7 @@ impl<M: Mode> Device for GraphicsQueue<M> {
         if let Err(refusal) = self.run(
             submission,
             frame,
+            None,
             #[cfg(feature = "borrowed-presentation")]
             None,
         ) {
