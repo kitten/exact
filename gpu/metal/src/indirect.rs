@@ -204,9 +204,12 @@ pub(super) fn prepare_counted(
         .table
         .capabilities
         .contains(Capabilities::MULTI_DRAW_INDIRECT_COUNT)
-        || !commands
-            .iter()
-            .any(|c| matches!(c, MultiDrawIndexedIndirectCount(..)))
+        || !commands.iter().any(|c| {
+            matches!(
+                c,
+                MultiDrawIndexedIndirectCount(..) | MultiDrawIndirectCount(..)
+            )
+        })
     {
         return Ok(lists);
     }
@@ -214,7 +217,7 @@ pub(super) fn prepare_counted(
         device.indirect.encode = Some(ffi::load_clamp_pipeline(
             &device.raw,
             CLAMP_METALLIB,
-            "exact_encode_indexed",
+            "exact_encode_draws",
         )?);
         device.count.libraries_loaded(1);
         device.count.pipelines_created(1);
@@ -237,7 +240,8 @@ pub(super) fn prepare_counted(
         match cmd {
             SetPipeline(h) => pipeline = Some(r.pipeline(h.index)),
             SetIndexBuffer(h, f, o, size) => index = Some((h, *f, *o, *size)),
-            MultiDrawIndexedIndirectCount(args, o, count, co, max) => {
+            MultiDrawIndirectCount(args, o, count, co, max)
+            | MultiDrawIndexedIndirectCount(args, o, count, co, max) => {
                 let p = pipeline.expect("validated pipeline");
                 #[cfg(target_os = "macos")]
                 if p.mesh.is_some() {
@@ -252,18 +256,27 @@ pub(super) fn prepare_counted(
                     p.counted_state.set(state).expect("fresh ICB pipeline");
                     device.count.pipelines_created(1);
                 }
-                let (h, f, offset, size) = index.expect("validated index slice");
-                let width = index_bytes(f);
-                let list = ffi::indexed_commands(&device.raw, &enc, *max)?;
+                let indexed = matches!(cmd, MultiDrawIndexedIndirectCount(..));
+                let list = ffi::counted_commands(&device.raw, &enc, *max, indexed)?;
                 device.count.allocations(1);
                 ffi::compute_set_buffer(&enc, 0, r.buffer(args.index), *o as usize);
                 ffi::compute_set_buffer(&enc, 1, r.buffer(count.index), *co as usize);
-                ffi::compute_set_buffer(&enc, 2, r.buffer(h.index), offset as usize);
+                let (max_indices, width) = if indexed {
+                    let (h, f, offset, size) = index.expect("validated index slice");
+                    let width = index_bytes(f);
+                    ffi::compute_set_buffer(&enc, 2, r.buffer(h.index), offset as usize);
+                    ((size / width).min(u32::MAX as u64) as u32, width as u32)
+                } else {
+                    // The common encoder requires slot 2 even when the kernel
+                    // skips index fetches. Alias the already retained arguments.
+                    ffi::compute_set_buffer(&enc, 2, r.buffer(args.index), *o as usize);
+                    (0, 0)
+                };
                 let limits = [
                     *max,
-                    (size / width).min(u32::MAX as u64) as u32,
+                    max_indices,
                     primitive(p.desc.topology).0 as u32,
-                    width as u32,
+                    width,
                 ];
                 ffi::compute_set_bytes(&enc, 4, &limits);
                 ffi::dispatch(&enc, [max.div_ceil(64), 1, 1], [64, 1, 1]);

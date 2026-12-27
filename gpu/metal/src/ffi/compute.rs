@@ -186,13 +186,18 @@ pub(crate) fn dispatch_indirect(
     };
 }
 
-pub(crate) fn indexed_commands(
+pub(crate) fn counted_commands(
     raw: &ProtocolObject<dyn MTLDevice>,
     enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     capacity: u32,
+    indexed: bool,
 ) -> Result<Obj<dyn MTLIndirectCommandBuffer>, String> {
     let desc = MTLIndirectCommandBufferDescriptor::new();
-    desc.setCommandTypes(MTLIndirectCommandType::DrawIndexed);
+    desc.setCommandTypes(if indexed {
+        MTLIndirectCommandType::DrawIndexed
+    } else {
+        MTLIndirectCommandType::Draw
+    });
     desc.setInheritPipelineState(true);
     desc.setInheritBuffers(true);
     // SAFETY: positive validated capacity, inherited state, one GPU writer per command.
@@ -203,7 +208,7 @@ pub(crate) fn indexed_commands(
             MTLResourceOptions::StorageModePrivate,
         )
     }
-    .ok_or("Metal indexed command buffer allocation failed")?;
+    .ok_or("Metal indirect command buffer allocation failed")?;
     // SAFETY: tier 2 CommandList contains the sole resource ID, retained
     // by the pass and declared writable before dispatch.
     enc.useResource_usage(ProtocolObject::from_ref(&*list), MTLResourceUsage::Write);
@@ -211,20 +216,22 @@ pub(crate) fn indexed_commands(
     Ok(list)
 }
 
-pub(crate) fn execute_indexed(
+pub(crate) fn execute_counted(
     enc: &Encoder,
     list: &ProtocolObject<dyn MTLIndirectCommandBuffer>,
-    indices: &ProtocolObject<dyn MTLBuffer>,
+    indices: Option<&ProtocolObject<dyn MTLBuffer>>,
     max: u32,
 ) {
-    // SAFETY: each command was reset or written with a bounded index
-    // pointer into this buffer. Execution covers exactly the allocated list.
+    // SAFETY: execution covers exactly the allocated list. Indexed draws
+    // use bounded pointers into the declared index buffer.
     unsafe {
-        enc.useResource_usage_stages(
-            ProtocolObject::from_ref(indices),
-            MTLResourceUsage::Read,
-            MTLRenderStages::Vertex,
-        );
+        if let Some(indices) = indices {
+            enc.useResource_usage_stages(
+                ProtocolObject::from_ref(indices),
+                MTLResourceUsage::Read,
+                MTLRenderStages::Vertex,
+            );
+        }
         enc.executeCommandsInBuffer_withRange(
             list,
             objc2_foundation::NSRange::new(0, max as usize),

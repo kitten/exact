@@ -198,6 +198,7 @@ pub(super) fn render(
             | Command::DrawIndexed(..)
             | Command::DrawIndirect(..)
             | Command::DrawIndexedIndirect(..)
+            | Command::MultiDrawIndirectCount(..)
             | Command::MultiDrawIndexedIndirectCount(..) => {
                 let (_, p, topology) = pipeline.expect("validated pipeline");
                 #[cfg(target_os = "macos")]
@@ -261,13 +262,12 @@ pub(super) fn render(
                     dirty_groups = 0;
                     dirty_vertices = 0;
                 }
-                if let Command::MultiDrawIndexedIndirectCount(_, _, _, _, max) = c {
-                    ffi::execute_indexed(
-                        &enc,
-                        lists.next().expect("prepared ICB"),
-                        index_buffer.expect("validated index buffer").0,
-                        *max,
-                    );
+                if let Command::MultiDrawIndirectCount(_, _, _, _, max)
+                | Command::MultiDrawIndexedIndirectCount(_, _, _, _, max) = c
+                {
+                    let indices = matches!(c, Command::MultiDrawIndexedIndirectCount(..))
+                        .then(|| index_buffer.expect("validated index buffer").0);
+                    ffi::execute_counted(&enc, lists.next().expect("prepared ICB"), indices, *max);
                     count.draws(1);
                     continue;
                 }

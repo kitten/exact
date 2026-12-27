@@ -220,20 +220,33 @@ impl Encoder {
         count: &Buffer,
         count_offset: u64,
         max: u32,
+        indexed: bool,
     ) {
         native!(self.cx, DrawIndirect);
         // SAFETY: capability selection requires KHR_draw_indirect_count, robust
         // index fetch and unrestricted u32 counts. Both ranges were validated.
         unsafe {
-            self.cx.counted.cmd_draw_indexed_indirect_count(
-                self.cmd,
-                args.raw(),
-                offset,
-                count.raw(),
-                count_offset,
-                max,
-                20,
-            );
+            if indexed {
+                self.cx.counted.cmd_draw_indexed_indirect_count(
+                    self.cmd,
+                    args.raw(),
+                    offset,
+                    count.raw(),
+                    count_offset,
+                    max,
+                    20,
+                );
+            } else {
+                self.cx.counted.cmd_draw_indirect_count(
+                    self.cmd,
+                    args.raw(),
+                    offset,
+                    count.raw(),
+                    count_offset,
+                    max,
+                    16,
+                );
+            }
         }
     }
 

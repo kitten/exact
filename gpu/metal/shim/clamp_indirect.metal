@@ -32,8 +32,15 @@ kernel void exact_clamp_indexed_indirect(
 // Tier 2 argument buffer. The parent encoder supplies the pipeline and
 // all vertex/fragment bindings. Inactive commands are explicit no-ops.
 struct CommandList { command_buffer commands [[id(0)]]; };
-kernel void exact_encode_indexed(
-    device const IndirectArgs* src [[buffer(0)]],
+struct VertexArgs {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+};
+
+kernel void exact_encode_draws(
+    device const uint* src [[buffer(0)]],
     device const uint* count [[buffer(1)]],
     device const uchar* indices [[buffer(2)]],
     constant CommandList& list [[buffer(3)]],
@@ -44,10 +51,18 @@ kernel void exact_encode_indexed(
     render_command cmd(list.commands, i);
     cmd.reset();
     if (i >= count[0]) return;
-    IndirectArgs a = src[i];
+    auto type = primitive_type(limits.z);
+    // An index width of zero selects 16-byte non-indexed records.
+    if (limits.w == 0) {
+        VertexArgs a = ((device const VertexArgs*)src)[i];
+        if (a.vertexCount && a.instanceCount)
+            cmd.draw_primitives(type, a.firstVertex, a.vertexCount,
+                a.instanceCount, a.firstInstance);
+        return;
+    }
+    IndirectArgs a = ((device const IndirectArgs*)src)[i];
     if (!a.indexCount || !a.instanceCount ||
         ulong(a.firstIndex) + a.indexCount > limits.y) return;
-    auto type = primitive_type(limits.z);
     if (limits.w == 2)
         cmd.draw_indexed_primitives(type, a.indexCount,
             (device const ushort*)indices + a.firstIndex,

@@ -176,6 +176,7 @@ impl<'a> Preflight<'a> {
             | DrawIndexed(..)
             | DrawIndirect(..)
             | DrawIndexedIndirect(..)
+            | MultiDrawIndirectCount(..)
             | MultiDrawIndexedIndirectCount(..) => {
                 let result = self.draw(c, &view);
                 #[cfg(test)]
@@ -626,7 +627,7 @@ impl<'a> Preflight<'a> {
                 self.index_values()?;
                 return self.slices(pipeline, true);
             }
-            DrawIndirect(..) => return self.slices(pipeline, true),
+            DrawIndirect(..) | MultiDrawIndirectCount(..) => return self.slices(pipeline, true),
             _ => unreachable!("draw commands only"),
         };
         if instances.start != 0 && !self.caps.contains(Capabilities::BASE_INSTANCE) {

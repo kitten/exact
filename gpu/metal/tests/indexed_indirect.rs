@@ -996,7 +996,7 @@ fn indexed_indirect_refused_without_capability() {
 }
 
 #[test]
-fn counted_indexed_matches_individual_draws() {
+fn counted_indexed_and_nonindexed_match_individual_draws() {
     let caps = Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::MULTI_DRAW_INDIRECT_COUNT;
     if !MetalDevice::supported_capabilities()
         .unwrap()
@@ -1004,7 +1004,11 @@ fn counted_indexed_matches_individual_draws() {
     {
         return;
     }
-    for format in [IndexFormat::Uint16, IndexFormat::Uint32] {
+    for (format, indexed) in [
+        (IndexFormat::Uint16, true),
+        (IndexFormat::Uint32, true),
+        (IndexFormat::Uint32, false),
+    ] {
         let rec = bake(&[valid_indirect_frame(format)]);
         let mut device = MetalDevice::new(caps).unwrap();
         device.register_shaders(rec.metal_variants.clone()).unwrap();
@@ -1014,22 +1018,38 @@ fn counted_indexed_matches_individual_draws() {
             let mut frame = rec.frames[0].clone();
             let buf = Handle::new(3, 1);
             let start = frame.bytes.len() as u32;
-            // Two separate instances, then an invalid range beyond the index slice.
-            for word in [0, count, 3, 1, 2, 2, 2, 3, 1, 2, 2, 3, 3, 1, u32::MAX, 2, 2] {
+            // The indexed and non-indexed lists select the same two triangles.
+            // The third indexed record lies beyond the bound slice.
+            let indexed_words = [0, count, 3, 1, 2, 2, 2, 3, 1, 2, 2, 3, 3, 1, u32::MAX, 2, 2];
+            let plain_words = [0, count, 3, 1, 2, 2, 3, 1, 2, 3];
+            let (words, draw): (&[u32], Command) = if indexed {
+                (
+                    &indexed_words,
+                    Command::MultiDrawIndexedIndirectCount(buf, 8, buf, 4, 3),
+                )
+            } else {
+                frame
+                    .commands
+                    .retain(|c| !matches!(c, Command::SetIndexBuffer(..)));
+                (
+                    &plain_words,
+                    Command::MultiDrawIndirectCount(buf, 8, buf, 4, 2),
+                )
+            };
+            for word in words {
                 frame.bytes.extend_from_slice(&word.to_le_bytes());
             }
+            let length = frame.bytes.len() as u32 - start;
             for cmd in &mut frame.commands {
                 match cmd {
-                    Command::CreateBuffer(h, d) if *h == buf => d.size = 68,
+                    Command::CreateBuffer(h, d) if *h == buf => d.size = u64::from(length),
                     Command::WriteBuffer { buffer, bytes, .. } if *buffer == buf => {
                         *bytes = ByteRange {
                             offset: start,
-                            length: 68,
+                            length,
                         }
                     }
-                    Command::DrawIndexedIndirect(..) => {
-                        *cmd = Command::MultiDrawIndexedIndirectCount(buf, 8, buf, 4, 3)
-                    }
+                    Command::DrawIndexedIndirect(..) => *cmd = draw.clone(),
                     _ => {}
                 }
             }
@@ -1042,7 +1062,7 @@ fn counted_indexed_matches_individual_draws() {
                 1 => assert!(green > 0 && green < count_color(&expected, [0, 255, 0, 255])),
                 _ => assert!(
                     pixels == expected,
-                    "{format:?} count {count}: {green} green pixels"
+                    "{format:?} indexed={indexed} count {count}: {green} green pixels"
                 ),
             }
         }

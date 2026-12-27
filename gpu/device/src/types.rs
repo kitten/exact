@@ -447,7 +447,10 @@ variants!(
     CopyBlocks {source:Handle<Buffer>, target:Handle<Texture>}=41,
     // Packed 20-byte records, GPU u32 count clamped to max_count.
     #[native_only = "wasm32"]
-    MultiDrawIndexedIndirectCount(buffer:Handle<Buffer>, offset:u64, count:Handle<Buffer>, count_offset:u64, max_count:u32)=42
+    MultiDrawIndexedIndirectCount(buffer:Handle<Buffer>, offset:u64, count:Handle<Buffer>, count_offset:u64, max_count:u32)=42,
+    // Packed 16-byte records, GPU u32 count clamped to max_count.
+    #[native_only = "wasm32"]
+    MultiDrawIndirectCount(buffer:Handle<Buffer>, offset:u64, count:Handle<Buffer>, count_offset:u64, max_count:u32)=43
 });
 record!(Frame { commands:Vec<Command>, bytes:Vec<u8> });
 macro_rules! copies { ($($t:ty),*) => { $(impl Copy for $t {})* }; }

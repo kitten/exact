@@ -432,7 +432,11 @@ impl<'a> Validator<'a> {
                 | EndRenderPass
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let in_pass = in_pass || matches!(c, MultiDrawIndexedIndirectCount(..));
+        let in_pass = in_pass
+            || matches!(
+                c,
+                MultiDrawIndexedIndirectCount(..) | MultiDrawIndirectCount(..)
+            );
         require(
             in_pass == self.pass.is_some(),
             "pass ordering; fix: place pass commands between BeginRenderPass and EndRenderPass",
@@ -612,8 +616,11 @@ impl<'a> Validator<'a> {
                 )?;
             }
             #[cfg(not(target_arch = "wasm32"))]
-            MultiDrawIndexedIndirectCount(h, o, count, co, max) => {
-                self.drawable::<V>(true)?;
+            MultiDrawIndexedIndirectCount(h, o, count, co, max)
+            | MultiDrawIndirectCount(h, o, count, co, max) => {
+                let indexed = matches!(c, MultiDrawIndexedIndirectCount(..));
+                self.drawable::<V>(indexed)?;
+                let stride = if indexed { 20 } else { 16 };
                 require(
                     self.table.capabilities.contains(
                         Capabilities::INDIRECT_FIRST_INSTANCE
@@ -626,7 +633,7 @@ impl<'a> Validator<'a> {
                     "invalid counted draw; fix: use positive capacity and four-byte aligned offsets",
                 )?;
                 self.table
-                    .buffer(h, BufferUsage::INDIRECT, *o, 20 * u64::from(*max))?;
+                    .buffer(h, BufferUsage::INDIRECT, *o, stride * u64::from(*max))?;
                 self.table.buffer(count, BufferUsage::INDIRECT, *co, 4)?;
             }
             DrawIndirect(h, o) | DrawIndexedIndirect(h, o) => {

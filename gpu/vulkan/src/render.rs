@@ -152,7 +152,8 @@ pub(super) fn pass(
                 Access::VERTEX_ATTRIBUTE_READ,
             ),
             Command::SetIndexBuffer(h, ..) => (h, Stage::INDEX_INPUT, Access::INDEX_READ),
-            Command::MultiDrawIndexedIndirectCount(h, _, counter, ..) => {
+            Command::MultiDrawIndirectCount(h, _, counter, ..)
+            | Command::MultiDrawIndexedIndirectCount(h, _, counter, ..) => {
                 let stage = Stage::DRAW_INDIRECT;
                 let flag = Access::INDIRECT_COMMAND_READ;
                 if buffers.insert((counter.index, stage.as_raw(), flag.as_raw())) {
@@ -403,6 +404,7 @@ impl RenderState {
             | DrawIndexed(..)
             | DrawIndirect(..)
             | DrawIndexedIndirect(..)
+            | MultiDrawIndirectCount(..)
             | MultiDrawIndexedIndirectCount(..) => {
                 let pipeline = self.pipeline.expect("validated pipeline");
                 if pipeline.constant && !self.constant_set {
@@ -442,13 +444,16 @@ impl RenderState {
                         count.draw_indices(u64::from(s.end - s.start));
                         count.draw_instances(u64::from(instances.end - instances.start));
                     }
-                    MultiDrawIndexedIndirectCount(h, o, counter, co, max) => encoder.draw_counted(
-                        r.buffer(h.index),
-                        *o,
-                        r.buffer(counter.index),
-                        *co,
-                        *max,
-                    ),
+                    MultiDrawIndirectCount(h, o, counter, co, max)
+                    | MultiDrawIndexedIndirectCount(h, o, counter, co, max) => encoder
+                        .draw_counted(
+                            r.buffer(h.index),
+                            *o,
+                            r.buffer(counter.index),
+                            *co,
+                            *max,
+                            matches!(c, MultiDrawIndexedIndirectCount(..)),
+                        ),
                     DrawIndirect(h, o) if pipeline.mesh => {
                         let offset = encoder
                             .cx

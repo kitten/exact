@@ -464,7 +464,9 @@ impl WgpuDevice {
                 );
             }
             #[cfg(not(target_arch = "wasm32"))]
-            MultiDrawIndexedIndirectCount(..) => unreachable!("inside render pass"),
+            MultiDrawIndexedIndirectCount(..) | MultiDrawIndirectCount(..) => {
+                unreachable!("inside render pass")
+            }
             CreateShaderModule(..) => self.create_shader(frame, index),
             #[cfg(not(target_arch = "wasm32"))]
             CreateBakedShaderModule(..) => self.create_shader(frame, index),
@@ -775,6 +777,15 @@ impl WgpuDevice {
                     Command::DrawIndirect(h, o) => {
                         pass.draw_indirect(&self.resources.buffers[&h.index], *o)
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Command::MultiDrawIndirectCount(h, o, count, co, max) => pass
+                        .multi_draw_indirect_count(
+                            &self.resources.buffers[&h.index],
+                            *o,
+                            &self.resources.buffers[&count.index],
+                            *co,
+                            *max,
+                        ),
                     #[cfg(not(target_arch = "wasm32"))]
                     Command::MultiDrawIndexedIndirectCount(h, o, count, co, max) => pass
                         .multi_draw_indexed_indirect_count(
