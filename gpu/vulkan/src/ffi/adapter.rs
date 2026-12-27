@@ -25,6 +25,7 @@ pub(super) struct Adapter {
     pub rate_2x2: bool,
     pub visibility: crate::VisibilityReduction,
     pub sampled_indexing: bool,
+    pub sparse_depth: bool,
     pub extended_storage: bool,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
@@ -245,6 +246,11 @@ impl Adapter {
                 rate_2x2: rate.pipeline_fragment_shading_rate != 0
                     && rate::supports_2x2(instance, physical),
                 visibility,
+                sparse_depth: crate::sparse::supported(
+                    &features.core,
+                    &properties.sparse_properties,
+                    queue_families[family as usize].queue_flags,
+                ),
                 extended_storage: features.core.shader_storage_image_extended_formats != 0,
                 sampled_indexing: indexing.shader_sampled_image_array_non_uniform_indexing != 0
                     && features.core.shader_sampled_image_array_dynamic_indexing != 0,
@@ -341,6 +347,8 @@ impl Adapter {
             }
         }
         let features = vk::PhysicalDeviceFeatures::default()
+            .sparse_binding(self.sparse_depth)
+            .sparse_residency_image2_d(self.sparse_depth)
             .shader_int64(self.visibility.supports_buffer_atomic64())
             .robust_buffer_access(true)
             .shader_sampled_image_array_dynamic_indexing(self.sampled_indexing)

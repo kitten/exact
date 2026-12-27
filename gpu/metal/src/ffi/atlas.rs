@@ -15,7 +15,7 @@ pub(crate) fn sparse_atlas(
         return None;
     }
     let spec = encode::texture_spec(desc, 1)?;
-    // SAFETY: atlas_texture selects a single-sample RGBA8 2D image.
+    // SAFETY: Both atlas descriptors select single-sample 2D images.
     let tile = unsafe {
         device.sparseTileSizeWithTextureType_pixelFormat_sampleCount(
             spec.textureType(),

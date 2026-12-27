@@ -112,6 +112,19 @@ A zero budget, unsupported sparse storage or a budget covering the whole image
 selects a dense texture and returns `None`. Other executors can use
 `Command::CreateTexture(handle, atlas_texture(size))` for dense storage.
 
+For a sampled `Depth32Float` render attachment, call
+`create_depth_atlas(handle, size, budget)` on Metal or Vulkan. It returns the
+format-specific tile size or `None` for dense storage. Map the working set before
+rendering. Unmapped pixels read as zero and discard writes. Use depth load and
+store to preserve cached tiles across passes. A pass clear affects all mapped
+tiles. Depth copies cover the whole image, so a sparse atlas can be the source
+but cannot be the destination. Other executors can create a dense texture with
+`depth_atlas_texture(size)`.
+
+Vulkan requires sparse binding on the graphics queue, 2D sparse residency,
+strict nonresident reads and support for the depth image's format and usage.
+Images needing separate metadata bindings or a mip tail use dense storage.
+
 ## Checks and bounds
 
 Run these with `CARGO_BUILD_JOBS=4`:

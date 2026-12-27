@@ -474,6 +474,16 @@ impl<'a> Preflight<'a> {
                     return Err("Vulkan viewport limit; fix: reduce viewport bounds".into());
                 }
             }
+            CopyTexture { target, .. } => {
+                if let Some(Object::Texture(t)) =
+                    self.live.get(&(Kind::Texture as u32, target.index))
+                    && let resources::TextureImage::Allocated(image) = &t.raw
+                    && image.pages.is_some()
+                {
+                    // Depth copies cover the whole image, which exceeds the sparse budget.
+                    return Err("map all atlas tiles before writing".into());
+                }
+            }
             WriteTexture(h, area, ..) | WriteTextureMip(h, area, ..) => {
                 let format = view.texture(h)?.format;
                 let size = Size {

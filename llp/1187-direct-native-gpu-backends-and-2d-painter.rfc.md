@@ -447,6 +447,8 @@ The lifetime and native failure sweeps observe acquisition, submission, presenta
 
 A plain Vulkan queue allocates its command buffers from one shared pool and resets each buffer individually. A paced queue gives each reusable command buffer its own pool and resets the pool before reuse. Both queues can reuse a buffer once its previous submission completes or its recording is abandoned, while other buffers remain in flight.
 
+Sparse depth atlases use ordinary texture handles and depth attachment barriers. The queue finishes accesses before changing the tile set and initializes new tiles before returning. Vulkan requires strict nonresident reads so holes sample as zero, and completes unbinding before reusing a page. Three FFI blocks cover the sparse format query, image creation and requirements, and queue binding.
+
 The Vulkan unsafe block ceiling is set in `gpu/vulkan/tests/confinement.rs`.
 
 The count includes 11 Android Choreographer, looper and window FFI blocks, one monotonic clock block each for Unix and Windows, and three display-timing blocks. The display-timing blocks call the driver's past-presentation query, fill its outputs in the boundary double and inspect the scripted present's timing node. The confinement test counts the executor and its tests. It refuses missing safety comments, unsafe code outside the FFI module and growth beyond the ceiling (D7).
