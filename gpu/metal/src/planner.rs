@@ -98,7 +98,8 @@ pub(super) fn eligible(body: &[Command], r: &Resources, select: fn(&str) -> bool
 }
 
 // Return the number of independent commands the primary queue can encode
-// before joining. Transfers, presentation and resource changes are barriers.
+// before joining. Only fork when at least one other pass can run. Compare
+// transfers by resource so unrelated uploads do not serialize the queues.
 pub(super) fn overlap(
     header: &Command,
     body: &[Command],
@@ -109,24 +110,48 @@ pub(super) fn overlap(
     side.pass(header, body, r);
     let mut main = Access::default();
     let mut rest = following;
-    while let [
-        next @ (Command::BeginComputePass(_) | Command::BeginRenderPass(_)),
-        tail @ ..,
-    ] = rest
-    {
-        let end = tail
-            .iter()
-            .position(|c| matches!(c, Command::EndComputePass | Command::EndRenderPass))
-            .expect("validated pass");
+    let mut independent_pass = false;
+    while let [next, tail @ ..] = rest {
+        use Command::*;
         main.reads.clear();
         main.writes.clear();
-        main.pass(next, &tail[..end], r);
+        let mut after = tail;
+        match next {
+            BeginComputePass(_) | BeginRenderPass(_) => {
+                let end = tail
+                    .iter()
+                    .position(|c| matches!(c, EndComputePass | EndRenderPass))
+                    .expect("validated pass");
+                main.pass(next, &tail[..end], r);
+                after = &tail[end + 1..];
+            }
+            WriteBuffer { buffer: h, .. } => main.writes.push(buffer(r.buffer(h.index))),
+            ReadBuffer { buffer: h, .. } => main.reads.push(buffer(r.buffer(h.index))),
+            WriteTexture(h, ..) | WriteTextureMip(h, ..) => {
+                main.writes.push(Resource::Texture(h.index))
+            }
+            ReadTexture { texture, .. } => main.reads.push(Resource::Texture(texture.index)),
+            CopyTexture { source, target, .. } => {
+                main.reads.push(Resource::Texture(source.index));
+                main.writes.push(Resource::Texture(target.index));
+            }
+            CopyBlocks { source, target } => {
+                main.reads.push(buffer(r.buffer(source.index)));
+                main.writes.push(Resource::Texture(target.index));
+            }
+            _ => break,
+        }
         if side.conflicts(&main) {
             break;
         }
-        rest = &tail[end + 1..];
+        independent_pass |= matches!(next, BeginComputePass(_) | BeginRenderPass(_));
+        rest = after;
     }
-    following.len() - rest.len()
+    if independent_pass {
+        following.len() - rest.len()
+    } else {
+        0
+    }
 }
 
 /// Extend an untimed primary encoder up to the next potential queue fork.

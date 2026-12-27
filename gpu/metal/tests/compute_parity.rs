@@ -746,7 +746,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 buf,
                 BufferDesc {
                     size: 16,
-                    usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+                    usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
                 },
             ),
             Command::CreateBindGroup(
@@ -779,6 +779,54 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         into: 42,
     });
     fb.build()
+}
+
+#[test]
+fn unrelated_upload_overlaps_but_overwriting_a_compute_result_joins() {
+    let mut frame = increment_frame(&[0, 1, 0]);
+    let offset = frame.bytes.len() as u32;
+    frame.bytes.extend_from_slice(&[0; 16]);
+    let mut uploads = 0;
+    for i in (0..frame.commands.len()).rev() {
+        if let Command::BeginComputePass(p) = &frame.commands[i]
+            && p.pass != 77
+        {
+            let index = u32::from(p.pass == 78);
+            frame.commands.insert(
+                i,
+                Command::WriteBuffer {
+                    buffer: Handle::new(index, 1),
+                    offset: 0,
+                    bytes: ByteRange { offset, length: 16 },
+                },
+            );
+            uploads += 1;
+        }
+    }
+    assert_eq!(uploads, 2);
+    let rec = rewrite_frames(
+        &[frame],
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    let mut metal = MetalDevice::new(Capabilities::default()).unwrap();
+    metal.set_async_compute(Some(|_| true));
+    metal.measure_gpu_elapsed(true);
+    metal.register_shaders(rec.metal_variants).unwrap();
+    let replies = replay_all(&mut metal, &rec.frames);
+    let expected: Vec<u8> = [1u32, 2, 3, 4]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    assert_eq!(buffer_readbacks(&replies), [(42, expected)]);
+    assert_eq!(
+        metal
+            .submission_metrics(SubmissionId(1))
+            .unwrap()
+            .auxiliary_passes,
+        2
+    );
 }
 
 #[test]
