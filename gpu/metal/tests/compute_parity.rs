@@ -795,7 +795,13 @@ fn independent_passes_share_a_side_submission_and_join_before_reuse() {
             metal.set_async_compute(Some(|_| true));
         }
         metal.register_shaders(rec.metal_variants.clone()).unwrap();
+        metal.measure_gpu_elapsed(true);
         let replies = replay_all(&mut metal, &rec.frames);
+        let stats = metal.submission_metrics(SubmissionId(1)).unwrap();
+        assert!(stats.gpu_elapsed_ns > 0);
+        assert_eq!(stats.command_buffers, 1 + u32::from(enabled));
+        assert_eq!(stats.auxiliary_passes, if enabled { 3 } else { 0 });
+        assert!(metal.submission_metrics(SubmissionId(2)).is_none());
         #[cfg(debug_assertions)]
         if !enabled {
             // One serial compute encoder and one readback blit.

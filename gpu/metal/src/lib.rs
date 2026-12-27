@@ -25,7 +25,9 @@ pub use host::HostLayer;
 mod indirect;
 mod pages;
 mod planner;
+mod submission;
 pub use pages::PageMesh;
+pub use submission::MetalSubmission;
 #[cfg(debug_assertions)]
 mod memory;
 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -103,7 +105,6 @@ counters!(
     command_buffers_created,
     command_buffers_committed,
     encoders_opened,
-    clamp_dispatches,
     draws,
     bind_group_lookups,
     pipeline_sets,
@@ -164,16 +165,6 @@ struct InFlight {
     cmd: Obj<dyn MTLCommandBuffer>,
     transfers: Transfers,
 }
-impl InFlight {
-    fn failed(&self) -> Option<&Obj<dyn MTLCommandBuffer>> {
-        self.transfers
-            .auxiliary
-            .iter()
-            .chain([&self.cmd])
-            .find(|cmd| cmd.status() == MTLCommandBufferStatus::Error)
-    }
-}
-
 pub struct MetalDevice {
     raw: Obj<dyn MTLDevice>,
     adapter: AdapterIdentity,
@@ -198,7 +189,7 @@ pub struct MetalDevice {
     /// The submission being encoded, which a presented handler records.
     submitting: SubmissionId,
     measure_elapsed: bool,
-    last_elapsed: Option<(SubmissionId, u64)>,
+    measurements: VecDeque<MetalSubmission>,
     feedback: feedback::Feedback,
     serial: u64,
     flight: VecDeque<InFlight>,
@@ -323,7 +314,7 @@ impl MetalDevice {
                 scaler: None,
                 submitting: SubmissionId(0),
                 measure_elapsed: false,
-                last_elapsed: None,
+                measurements: VecDeque::new(),
                 feedback: Default::default(),
                 serial: 0,
                 flight: VecDeque::new(),
@@ -452,17 +443,6 @@ impl MetalDevice {
     /// The two identity words preserve Metal’s complete 64-bit registry ID.
     pub fn adapter_identity(&self) -> AdapterIdentity {
         self.adapter.clone()
-    }
-    /// Opt in for offline captures only. The shared event can signal before
-    /// Metal makes command-buffer timestamps available.
-    pub fn measure_gpu_elapsed(&mut self, enabled: bool) {
-        self.measure_elapsed = enabled;
-        self.last_elapsed = None;
-    }
-    pub fn gpu_elapsed_ns(&self, submission: SubmissionId) -> Option<u64> {
-        self.last_elapsed
-            .filter(|&(id, _)| id == submission)
-            .map(|(_, ns)| ns)
     }
     pub fn current_allocated_size(&self) -> Result<u64, String> {
         ffi::native("read allocated bytes", || {
@@ -624,6 +604,7 @@ impl MetalDevice {
             next.page_mesh = self.page_mesh;
             next.set_async_compute(self.async_compute);
             next.completion = self.completion;
+            next.measure_elapsed = self.measure_elapsed;
             next.register_shaders(self.shaders.values().map(|(v, _)| v.clone()).collect())?;
             self.table.reset(generation);
             let identity = next.adapter_identity();
@@ -910,6 +891,16 @@ impl MetalDevice {
                     }
                 }
             }
+            // The completion event can precede the final command-buffer
+            // timestamps. Do not refuse a fourth measured frame in that gap.
+            if (self.measure_elapsed || self.completion.is_some())
+                && self.flight.len() >= 3
+                && let Some(oldest) = self.flight.front()
+                && self.event.signaledValue() >= oldest.serial
+                && oldest.failed().is_none()
+            {
+                oldest.wait_for_timestamps();
+            }
             self.reap(inspection).map_err(fail)?;
             if self.lost {
                 return Err(fail("device lost; fix: recover and rebuild".into()));
@@ -1112,13 +1103,9 @@ impl MetalDevice {
             if f.serial > completed {
                 break;
             }
-            if self.measure_elapsed {
-                if f.cmd.status() != MTLCommandBufferStatus::Completed {
-                    break;
-                }
-                let seconds = f.cmd.GPUEndTime() - f.cmd.GPUStartTime();
-                self.last_elapsed = (seconds.is_finite() && seconds > 0.0)
-                    .then_some((id, (seconds * 1e9).round() as u64));
+            let measuring = self.measure_elapsed || self.completion.is_some();
+            if measuring && !f.complete() {
+                break;
             }
             let base = self.replies.len();
             let generation = self.table.generation;
@@ -1140,12 +1127,8 @@ impl MetalDevice {
                 snap.finish();
             }
             let mut flight = self.flight.pop_front().unwrap();
-            if let Some(report) = self.completion {
-                flight.cmd.waitUntilCompleted();
-                report(
-                    id,
-                    ((flight.cmd.GPUEndTime() - flight.cmd.GPUStartTime()) * 1e9).round() as u64,
-                );
+            if measuring {
+                self.record(&flight);
             }
             if let (Some(ts), Some(sub)) =
                 (&mut self.timestamps, flight.transfers.timestamps.take())

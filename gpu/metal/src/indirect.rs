@@ -128,6 +128,7 @@ pub(super) fn prepare_pass(
     if device.seed_bypass_indirect_clamp {
         return Ok(None);
     }
+    transfers.indexed_indirect_draws += draw_count as u32;
     let bytes = draw_count
         .checked_mul(INDIRECT_ARGS_BYTES)
         .ok_or("Metal indirect scratch size overflow")?;
@@ -200,7 +201,7 @@ pub(super) fn prepare_pass(
         }
         ffi::compute_set_buffer(&enc, 0, r.buffer(source), 0);
         ffi::compute_set_bytes(&enc, 2, &batch[..len]);
-        device.count.clamp_dispatches(1);
+        transfers.clamp_dispatches += 1;
         ffi::dispatch(&enc, [1, 1, 1], [len as u32, 1, 1]);
     }
     enc.end();

@@ -177,6 +177,9 @@ impl PresentSnapshotReadback {
 
 #[derive(Default)]
 pub(super) struct Transfers {
+    pub auxiliary_passes: u32,
+    pub indexed_indirect_draws: u32,
+    pub clamp_dispatches: u32,
     pub auxiliary: Option<Obj<dyn MTLCommandBuffer>>,
     pub chunks: Vec<Chunk>,
     cursor: usize,
@@ -264,6 +267,9 @@ impl Transfers {
     }
     pub fn reset(&mut self) {
         self.auxiliary = None;
+        self.auxiliary_passes = 0;
+        self.indexed_indirect_draws = 0;
+        self.clamp_dispatches = 0;
         reset_vec(&mut self.chunks, 8, 4);
         self.cursor = 0;
         self.borrowed_chunk = 0;
@@ -510,6 +516,7 @@ impl Transfers {
                         compute::compute(&side, commands, &r, sample, &mut device.count)?;
                         cmd.encodeSignalEvent_value(&event, 2);
                         device.count.events_signaled(2);
+                        self.auxiliary_passes += 1;
                         pending.push((join, event));
                         iter.nth(end);
                     } else {

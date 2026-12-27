@@ -978,13 +978,15 @@ fn indexed_indirect_multiple_draws_switching_index_slices_in_one_pass() {
         draw_pos + 2..draw_pos + 2,
         std::iter::repeat_n(Command::DrawIndexedIndirect(ind_buf, 20), 257),
     );
-    #[cfg(debug_assertions)]
     {
         let rec = bake(std::slice::from_ref(&frame));
         let mut device = MetalDevice::new(caps).unwrap();
         device.register_shaders(rec.metal_variants).unwrap();
+        device.measure_gpu_elapsed(true);
         replay(&mut device, &rec.frames);
-        assert_eq!(device.counters().clamp_dispatches, 2);
+        let stats = device.submission_metrics(SubmissionId(1)).unwrap();
+        assert_eq!(stats.indexed_indirect_draws, 260);
+        assert_eq!(stats.clamp_dispatches, 2);
     }
     let pixels = &parity_with_caps(&[frame], caps)[0];
     assert!(count_color(pixels, [0, 255, 0, 255]) > 500, "draw 0 green");
