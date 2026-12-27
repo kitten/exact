@@ -8,3 +8,4 @@ LANE-REPORT.md
 # What Zed builds beside a development extension.
 editors/zed/extension.wasm
 editors/zed/grammars/
+.target/
