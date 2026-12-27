@@ -49,3 +49,7 @@ pub use surface::{Call, REFUSED, bake_surface, write_surfaces};
 
 mod game;
 pub use game::{GameShaderLedger, GameTarget, ShaderRequest, bake_game};
+mod passes;
+
+mod native;
+pub use native::TrustedCompute;

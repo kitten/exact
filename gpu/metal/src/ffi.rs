@@ -639,6 +639,7 @@ pub(super) fn stage_function(
             ConstantValue::U32(_) => MTLDataType::UInt,
             ConstantValue::I32(_) => MTLDataType::Int,
             ConstantValue::F32(_) => MTLDataType::Float,
+            ConstantValue::F16(_) => MTLDataType::Half,
         };
         let index = usize::from(id);
         let Some(constant) = declared.allValues().iter().find(|c| c.index() == index) else {
@@ -649,7 +650,7 @@ pub(super) fn stage_function(
         }
         let bits = value.bits();
         // SAFETY: The function declares this index and scalar type. Metal
-        // copies one byte for bool or four for a 32-bit scalar on Apple CPUs.
+        // copies one, two or four low bytes on little-endian Apple CPUs.
         unsafe {
             values.setConstantValue_type_atIndex(std::ptr::NonNull::from(&bits).cast(), ty, index);
         }

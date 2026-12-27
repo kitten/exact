@@ -99,13 +99,17 @@ impl Specialization {
         let mut data = Vec::new();
         let mut entries = Vec::new();
         for (id, value) in constants.values() {
+            let offset = data.len();
+            // Vulkan bool constants use VkBool32.
+            match value {
+                exact_gpu_manifest::ConstantValue::F16(bits) => data.extend(bits.to_ne_bytes()),
+                _ => data.extend(value.bits().to_ne_bytes()),
+            }
             entries.push(vk::SpecializationMapEntry {
                 constant_id: u32::from(id),
-                offset: data.len() as u32,
-                size: 4,
+                offset: offset as u32,
+                size: data.len() - offset,
             });
-            // Vulkan bool constants use VkBool32.
-            data.extend(value.bits().to_ne_bytes());
         }
         Some(Arc::new(Self { entries, data }))
     }
@@ -1380,15 +1384,25 @@ fn probe_made<W: crate::presentation_mode::Warmth>(
 #[test]
 fn specialization_offsets_and_boolean_width() {
     use exact_gpu_manifest::{ConstantValue, PipelineConstants};
-    let constants =
-        PipelineConstants::new(&[(5, ConstantValue::I32(-3)), (2, ConstantValue::Bool(true))])
-            .unwrap();
+    let constants = PipelineConstants::new(&[
+        (5, ConstantValue::I32(-3)),
+        (3, ConstantValue::F16(0x3800)),
+        (2, ConstantValue::Bool(true)),
+    ])
+    .unwrap();
     let data = Specialization::new(&constants).unwrap();
     let info = data.info();
-    assert_eq!((info.map_entry_count, info.data_size), (2, 8));
+    assert_eq!((info.map_entry_count, info.data_size), (3, 10));
     assert_eq!(data.entries[1].offset, 4);
+    assert_eq!(data.entries[1].size, 2);
+    assert_eq!(data.entries[2].offset, 6);
     assert_eq!(
         data.data,
-        [1u32.to_ne_bytes(), (-3i32).to_ne_bytes()].concat()
+        [
+            &1u32.to_ne_bytes()[..],
+            &0x3800u16.to_ne_bytes(),
+            &(-3i32).to_ne_bytes()
+        ]
+        .concat()
     );
 }
