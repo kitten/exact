@@ -10,6 +10,7 @@ fn limits_and_aliases() {
     assert_eq!(plan.scratch_bytes(), 4 * (16385 + 129 + 2 + 1));
     assert!(Plan::new(Records::words(65535 * 128 + 1), Operation::Inclusive, 0).is_err());
     assert!(Plan::new(Records::words(2), Operation::Compact { count_word: 1 }, 0).is_err());
+    assert!(Plan::new(Records::words(1), Operation::RadixSort { bits: 33 }, 0).is_err());
     let mut frame = Frame {
         commands: vec![],
         bytes: vec![],
@@ -215,6 +216,28 @@ mod native {
                 data,
                 result,
             ));
+        }
+        check(cases, Capabilities(0));
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "linux", ignore = "requires Vulkan and SPIRV-Tools 2025.1")]
+    fn stable_radix_partitions() {
+        let mut cases = vec![];
+        for bits in [1, 5, 32] {
+            let records = Records {
+                start: 0,
+                stride: 2,
+                field: 1,
+                count: 389,
+            };
+            let mut pairs: Vec<_> = (0..records.count)
+                .map(|i| [i, (i % 19).wrapping_mul(0x9e3779b9)])
+                .collect();
+            let input = pairs.iter().flatten().copied().collect();
+            pairs.sort_by_key(|pair| pair[1] & (u32::MAX >> (32 - bits)));
+            let plan = Plan::new(records, Operation::RadixSort { bits }, 0).unwrap();
+            cases.push((plan, input, pairs.into_iter().flatten().collect()));
         }
         check(cases, Capabilities(0));
     }

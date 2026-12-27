@@ -36,6 +36,10 @@ pub enum Operation {
     Compact {
         count_word: u32,
     },
+    /// Stable ascending order by the low 1..=32 bits of the selected field.
+    RadixSort {
+        bits: u32,
+    },
 }
 
 pub struct Plan {
@@ -68,6 +72,8 @@ impl Plan {
             .ok_or("source end overflows u32")?
             .max(1);
         let (operation, argument, width) = match op {
+            Operation::RadixSort { bits } if (1..=32).contains(&bits) => (3, 0, words),
+            Operation::RadixSort { .. } => return Err("select 1 to 32 radix bits"),
             Operation::Exclusive => (0, 0, count),
             Operation::Inclusive => (1, 0, count),
             Operation::Compact { count_word } => (2, count_word, words),
@@ -103,7 +109,7 @@ impl Plan {
         }
         let total = base;
         let mut steps = vec![];
-        let mut push = |stage, (length, base, parent)| {
+        let mut push = |operation, argument, stage, (length, base, parent)| {
             steps.push([
                 count,
                 start,
@@ -119,17 +125,28 @@ impl Plan {
                 total,
             ]);
         };
-        for &level in &levels {
-            push(0, level);
+        let (passes, indices) = match op {
+            Operation::RadixSort { bits } => (bits, 2 * count),
+            _ => (1, 0),
+        };
+        for bit in 0..passes {
+            let operation = if operation == 3 && bit + 1 == passes {
+                4
+            } else {
+                operation
+            };
+            for &level in &levels {
+                push(operation, argument + bit, 0, level);
+            }
+            for &level in levels.iter().rev().skip(1) {
+                push(operation, argument + bit, 1, level);
+            }
+            push(operation, argument + bit, 2, levels[0]);
         }
-        for &level in levels.iter().rev().skip(1) {
-            push(1, level);
-        }
-        push(2, levels[0]);
         Ok(Self {
             input_words,
             output_words,
-            scratch_words: total + 1,
+            scratch_words: total + 1 + indices,
             steps,
         })
     }
@@ -149,6 +166,10 @@ impl Plan {
 
     #[cfg(not(exact_baked_shaders))]
     pub fn wgsl(&self) -> &'static str {
-        concat!(include_str!("common.wgsl"), include_str!("scan.wgsl"))
+        concat!(
+            include_str!("common.wgsl"),
+            include_str!("radix.wgsl"),
+            include_str!("scan.wgsl")
+        )
     }
 }

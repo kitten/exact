@@ -2,6 +2,7 @@ var<workgroup> sums: array<u32, 128>;
 
 fn contribution(i: u32) -> u32 {
     if p.base != 0u { return scratch[p.base + i]; }
+    if p.operation >= 3u { return u32(zero_bit(record_index(i))); }
     let value = field(i);
     if p.operation == 2u { return u32(value != 0u); }
     return value;
@@ -9,12 +10,10 @@ fn contribution(i: u32) -> u32 {
 
 fn scatter(i: u32) {
     let rank = scratch[i];
-    if p.operation == 2u {
-        if field(i) != 0u {
-            for (var j = 0u; j < p.stride; j++) {
-                dst[p.output + rank * p.stride + j] = src[p.start + i * p.stride + j];
-            }
-        }
+    if p.operation >= 3u {
+        radix_scatter(i, rank);
+    } else if p.operation == 2u {
+        if field(i) != 0u { copy_record(i, rank); }
     } else {
         dst[p.output + i] = rank + select(0u, field(i), p.operation == 1u);
     }
