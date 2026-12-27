@@ -21,7 +21,7 @@ pub(super) use compute::*;
 use encode::contents;
 pub(super) use encode::{
     TextureCopy, Upload, bind, bind_buffer, copy_buffer, copy_image, copy_region, draw, pass_color,
-    pass_depth, pipeline_color, read, sizes, texture, zero,
+    pass_depth, pipeline_color, placed_texture, read, sizes, texture, zero,
 };
 pub(super) use link::{LinkConfig, LinkControl, LinkThread, SendDrawable};
 pub(super) use present::*;

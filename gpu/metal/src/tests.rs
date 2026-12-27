@@ -789,3 +789,70 @@ fn prepared_upload_replays_with_distinct_submissions() {
     );
     assert!(d.prepare(work).is_err());
 }
+
+#[test]
+fn placed_texture_clears_between_logical_owners() {
+    let mut d = device();
+    let desc = TextureDesc {
+        size: Size {
+            width: 4,
+            height: 4,
+        },
+        format: Format::Rgba8Unorm,
+        samples: SampleCount::One,
+        layers: 0,
+        usage: TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+    };
+    let mut f = frame(vec![
+        Command::CreateTexture(Handle::new(1, 1), desc.clone()),
+        Command::WriteTexture(
+            Handle::new(1, 1),
+            Rect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            },
+            ByteRange {
+                offset: 0,
+                length: 64,
+            },
+            16,
+            0,
+        ),
+        Command::ReadTexture {
+            texture: Handle::new(1, 1),
+            into: 1,
+        },
+        Command::Destroy(Kind::Texture, Handle::new(1, 1)),
+        Command::CreateTexture(Handle::new(2, 1), desc),
+        Command::ReadTexture {
+            texture: Handle::new(2, 1),
+            into: 2,
+        },
+    ]);
+    f.bytes = vec![91; 64];
+    d.submit(SubmissionId(1), &f);
+    let mut reads = BTreeMap::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while reads.len() < 2 {
+        for reply in d.poll() {
+            match reply.body {
+                ReplyBody::Readback { id, bytes, .. } => {
+                    reads.insert(id, bytes);
+                }
+                ReplyBody::Committed => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(std::time::Instant::now() < deadline);
+    }
+    assert_eq!(reads[&1], f.bytes);
+    assert_eq!(reads[&2], vec![0; 64]);
+    if d.raw.supportsFamily(MTLGPUFamily::Apple6) {
+        let Object::Texture(t) = &d.resources[&(Kind::Texture as u32, 2)] else {
+            unreachable!()
+        };
+        assert_eq!(t.raw.heap().unwrap().r#type(), MTLHeapType::Placement);
+    }
+}

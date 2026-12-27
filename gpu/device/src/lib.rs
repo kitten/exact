@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 mod lifecycle;
 mod pacing;
+mod placement;
+pub use placement::*;
 mod record;
 pub use record::*;
 mod shader;

@@ -165,6 +165,11 @@ impl MetalDevice {
         mut minimums: BTreeMap<u32, validate::BindingSizes>,
         mut compute_minimums: BTreeMap<u32, validate::BindingSizes>,
     ) -> Result<StagedResources, Refusal> {
+        let slots = if self.async_compute.is_none() {
+            TexturePlacements::plan(frame)
+        } else {
+            TexturePlacements::default()
+        };
         let mut staged = StagedResources::default();
         let mut pending = PipelineBatch::new();
         for (index, cmd) in frame.commands.iter().enumerate() {
@@ -249,7 +254,15 @@ impl MetalDevice {
                         1
                     };
                     self.count.allocations(1);
-                    let raw = ffi::texture(&self.raw, d, levels).ok_or_else(|| {
+                    // Keep one tracked Metal identity across owners. Each creation
+                    // still encodes the normal clear on the primary queue.
+                    let raw = match slots.root(id) {
+                        Some(root) if root != id => Some(r.texture(root).raw.clone()),
+                        Some(_) => ffi::placed_texture(&self.raw, d, levels),
+                        None => None,
+                    }
+                    .or_else(|| ffi::texture(&self.raw, d, levels))
+                    .ok_or_else(|| {
                         fail("Metal texture allocation failed; fix: reduce dimensions".into())
                     })?;
                     Object::Texture(TextureData {

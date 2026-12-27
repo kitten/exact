@@ -2,6 +2,29 @@
 use super::*;
 
 impl Encoder {
+    /// Order all previous uses of an aliased allocation before the new
+    /// image's UNDEFINED layout transition, including outstanding reads.
+    pub fn acquire_alias(&self) {
+        let all = vk::PipelineStageFlags::ALL_COMMANDS;
+        let barrier = vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
+            .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE);
+        native!(self.cx, Barrier);
+        // SAFETY: Outside rendering on the single graphics queue. The global
+        // dependency covers both image handles on Vulkan 1.1 and later.
+        unsafe {
+            self.cx.raw.cmd_pipeline_barrier(
+                self.cmd,
+                all,
+                all,
+                vk::DependencyFlags::empty(),
+                &[barrier],
+                &[],
+                &[],
+            );
+        }
+    }
+
     pub fn barrier(
         &self,
         buffers: &[vk::BufferMemoryBarrier2<'_>],

@@ -71,6 +71,9 @@ impl<'a> Recording<'a> {
                     if texture.desc.usage.contains(TextureUsage::TRANSIENT) {
                         self.access.initialize_transient_image(h.index, texture);
                     } else {
+                        if texture.raw.allocated().reused {
+                            encoder.acquire_alias();
+                        }
                         self.access
                             .initialize_image(h.index, texture, TRANSFER_WRITE);
                         self.access.flush(encoder, count);
