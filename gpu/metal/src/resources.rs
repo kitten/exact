@@ -63,6 +63,8 @@ pub(super) enum Bound {
     Sampler(Obj<dyn MTLSamplerState>),
 }
 pub(super) struct Pipeline {
+    #[cfg(target_os = "macos")]
+    pub mesh: Option<pages::Mesh>,
     pub state: Obj<dyn MTLRenderPipelineState>,
     pub depth: Option<Obj<dyn MTLDepthStencilState>>,
     pub desc: PipelineDesc,
@@ -75,6 +77,8 @@ pub(super) struct StagedResources {
     pub archive: Vec<archive::Entry>,
 }
 struct PreparedPipeline {
+    #[cfg(target_os = "macos")]
+    mesh: Option<pages::Mesh>,
     archive_key: Option<([u8; 32], archive::PipelineKey)>,
     descriptor: Retained<MTLRenderPipelineDescriptor>,
     depth: Option<Obj<dyn MTLDepthStencilState>>,
@@ -99,6 +103,8 @@ impl StagedResources {
             (Kind::RenderPipeline as u32, id),
             Object::Pipeline(Box::new(Pipeline {
                 state,
+                #[cfg(target_os = "macos")]
+                mesh: prepared.mesh,
                 depth: prepared.depth,
                 desc: prepared.desc,
                 stages: prepared.stages,
@@ -335,14 +341,20 @@ impl MetalDevice {
                                 minimums.remove(&id).unwrap_or_default(),
                                 &mut self.count,
                             )
-                            .map(|mut prepared| {
+                            .and_then(|mut prepared| {
+                                #[cfg(target_os = "macos")]
+                                if let Some(program) = self.page_mesh
+                                    && arena(frame, d.vertex_entry)? == program.vertex.as_bytes()
+                                {
+                                    prepared.mesh = Some(pages::create(&self.raw, program)?);
+                                }
                                 if matches!(self.archive, Some(archive::Archive::Collect(_))) {
                                     prepared.archive_key = Some((
                                         variant.manifest_sha256,
                                         archive::PipelineKey::new(&prepared.stages, d),
                                     ));
                                 }
-                                prepared
+                                Ok(prepared)
                             })
                         });
                     let failed = prepared.is_err();
@@ -376,6 +388,7 @@ impl MetalDevice {
                         d,
                         &entry.0,
                         &entry.1,
+                        self.page_mesh,
                         compute_minimums.remove(&id).unwrap_or_default(),
                     )
                     .map_err(fail)?;
@@ -554,6 +567,8 @@ fn prepare_pipeline(
         None
     };
     Ok(PreparedPipeline {
+        #[cfg(target_os = "macos")]
+        mesh: None,
         archive_key: None,
         descriptor: desc,
         depth,
