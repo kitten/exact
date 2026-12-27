@@ -177,6 +177,7 @@ impl PresentSnapshotReadback {
 
 #[derive(Default)]
 pub(super) struct Transfers {
+    pub auxiliary: Vec<Obj<dyn MTLCommandBuffer>>,
     pub chunks: Vec<Chunk>,
     cursor: usize,
     borrowed_chunk: usize,
@@ -355,12 +356,36 @@ impl Transfers {
         let mut first_surface = None;
         let mut extra_surfaces = Vec::new();
         let mut picture = None;
+        // Join each independent pass at the first use of its output textures.
+        let mut pending: Vec<(Vec<u32>, Obj<dyn MTLEvent>)> = Vec::new();
         let mut iter = frame.commands.iter();
         while let Some(c) = iter.next() {
             let r = Resources {
                 live: &device.resources,
                 staged,
             };
+            pending.retain(|(outputs, event)| {
+                let touches = match c {
+                    Command::BeginRenderPass(p) => {
+                        p.reads.iter().any(|t| outputs.contains(&t.index))
+                    }
+                    Command::BeginComputePass(p) => p
+                        .reads
+                        .iter()
+                        .chain(&p.writes)
+                        .any(|v| outputs.contains(&r.view_data(v.index).texture)),
+                    Command::CopyTexture { source, target, .. } => {
+                        outputs.contains(&source.index) || outputs.contains(&target.index)
+                    }
+                    Command::ReadTexture { texture, .. } => outputs.contains(&texture.index),
+                    _ => false,
+                };
+                if touches {
+                    blit.end();
+                    scope.cmd.encodeWaitForEvent_value(event, 2);
+                }
+                !touches
+            });
             match c {
                 Command::BeginRenderPass(pass) => {
                     if !discarded.is_empty() {
@@ -469,7 +494,34 @@ impl Transfers {
                         .timestamps
                         .as_mut()
                         .and_then(|sub| sub.attach_pass(pass.pass));
-                    compute::compute(scope, commands, &r, sample, &mut device.count)?;
+                    let split = matches!(commands.first(), Some(Command::SetComputePipeline(h))
+                        if device.auxiliary_entries.contains(&r.compute_pipeline(h.index).slots.entry_wgsl.as_str()));
+                    let auxiliary = device
+                        .auxiliary_queue
+                        .as_ref()
+                        .filter(|_| split)
+                        .and_then(|q| q.commandBuffer().zip(device.raw.newEvent()));
+                    if let Some((cmd, event)) = auxiliary {
+                        device.count.command_buffers_created(1);
+                        scope.cmd.encodeSignalEvent_value(&event, 1);
+                        cmd.encodeWaitForEvent_value(&event, 1);
+                        let side = ffi::EncoderScope {
+                            cmd: &cmd,
+                            cleanup: scope.cleanup,
+                        };
+                        compute::compute(&side, commands, &r, sample, &mut device.count)?;
+                        cmd.encodeSignalEvent_value(&event, 2);
+                        device.count.events_signaled(2);
+                        let outputs = pass
+                            .writes
+                            .iter()
+                            .map(|v| r.view_data(v.index).texture)
+                            .collect();
+                        pending.push((outputs, event));
+                        self.auxiliary.push(cmd);
+                    } else {
+                        compute::compute(scope, commands, &r, sample, &mut device.count)?;
+                    }
                     iter.nth(end);
                 }
                 Command::CreateTexture(h, _) | Command::CreateMipTexture(h, _, _) => {
@@ -713,6 +765,9 @@ impl Transfers {
         }
         // Drawable acquisition follows every offscreen encoder, even for interleaved presents.
         blit.end();
+        for (_, event) in pending {
+            scope.cmd.encodeWaitForEvent_value(&event, 2);
+        }
         let mut first_drawable = None;
         let mut extra_drawables = Vec::new();
         #[cfg(exact_world_snapshot)]
