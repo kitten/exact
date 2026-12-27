@@ -63,6 +63,7 @@ pub(super) enum Bound {
     Sampler(Obj<dyn MTLSamplerState>),
 }
 pub(super) struct Pipeline {
+    pub tile: Option<tile::TilePipeline>,
     #[cfg(target_os = "macos")]
     pub mesh: Option<&'static MeshProgram>,
     pub state: Obj<dyn MTLRenderPipelineState>,
@@ -79,6 +80,7 @@ pub(super) struct StagedResources {
     pub archive: Vec<archive::Entry>,
 }
 struct PreparedPipeline {
+    tile: Option<tile::TilePipeline>,
     #[cfg(target_os = "macos")]
     mesh: Option<&'static MeshProgram>,
     counted: Option<Retained<MTLRenderPipelineDescriptor>>,
@@ -106,6 +108,7 @@ impl StagedResources {
             (Kind::RenderPipeline as u32, id),
             Object::Pipeline(Box::new(Pipeline {
                 state,
+                tile: prepared.tile,
                 counted: prepared.counted,
                 counted_state: Default::default(),
                 #[cfg(target_os = "macos")]
@@ -367,6 +370,13 @@ impl MetalDevice {
                                         return Ok(prepared);
                                     }
                                 }
+                                prepared.tile = tile::TilePipeline::prepare(
+                                    &self.raw,
+                                    self.tile_programs,
+                                    frame,
+                                    d,
+                                    &mut self.count,
+                                )?;
                                 if matches!(self.archive, Some(archive::Archive::Collect(_))) {
                                     prepared.archive_key = Some((
                                         variant.manifest_sha256,
@@ -597,6 +607,7 @@ fn prepare_pipeline(
         None
     };
     Ok(PreparedPipeline {
+        tile: None,
         #[cfg(target_os = "macos")]
         mesh: None,
         counted: None,

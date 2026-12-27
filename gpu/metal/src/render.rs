@@ -1,5 +1,6 @@
 use super::*;
 pub(super) struct PassContext<'a> {
+    pub tiles: bool,
     pub lists: &'a [Obj<dyn MTLIndirectCommandBuffer>],
     pub no_depth: Option<&'a ProtocolObject<dyn MTLDepthStencilState>>,
     pub sample: Option<(&'a ProtocolObject<dyn MTLCounterSampleBuffer>, usize, usize)>,
@@ -15,6 +16,7 @@ pub(super) fn render(
     count: &mut MetalCounters,
 ) -> Result<(), String> {
     let PassContext {
+        tiles,
         lists,
         no_depth,
         sample,
@@ -64,6 +66,7 @@ pub(super) fn render(
     if let Some((buf, start, end)) = sample {
         ffi::attach_pass_timestamps(&d, buf, start, end);
     }
+    let tiles = tiles && pass.depth.is_none() && tile::configure(&d, commands, r);
     let enc = scope.open(
         scope
             .cmd
@@ -208,6 +211,19 @@ pub(super) fn render(
                     };
                     mesh.encode(&enc, &groups, r.buffer(queue.index), *offset)?;
                     count.draws(1);
+                    continue;
+                }
+                if tiles
+                    && let Some(tile) = &p.tile
+                    && matches!(
+                        c,
+                        Command::Draw(Span { start: 0, end: 3 }, Span { start: 0, end: 1 })
+                    )
+                {
+                    tile.dispatch(&enc, &groups)?;
+                    count.tile_dispatches(1);
+                    enc.setRenderPipelineState(p.counted_state.get().unwrap_or(&p.state));
+                    count.pipeline_sets(2);
                     continue;
                 }
                 if pipeline_dirty || dirty_groups != 0 || dirty_vertices != 0 {

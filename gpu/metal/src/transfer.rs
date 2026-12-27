@@ -445,6 +445,7 @@ impl Transfers {
                             no_depth,
                             sample,
                             indirect: clamped,
+                            tiles: !device.tile_programs.is_empty(),
                             lists: &lists,
                         },
                         &mut device.count,
