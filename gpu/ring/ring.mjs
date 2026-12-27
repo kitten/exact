@@ -807,7 +807,7 @@ export class RingDevice {
         const b={binding:e.binding,visibility:e.visibility.name==='VertexFragment'?3:e.visibility.name==='Vertex'?1:e.visibility.name==='Fragment'?2:computeCommands&&e.visibility.name==='Compute'?4:fail('binding visibility')};
         switch(e.kind.name){
           case 'Uniform':b.buffer={type:'uniform'};break;case 'StorageRead':b.buffer={type:'read-only-storage'};break;
-          case 'Texture3d':case 'Texture3dUnfilterable':b.texture={sampleType:e.kind.name==='Texture3d'?'float':'unfilterable-float',viewDimension:'3d'};break;
+          case 'Texture3d':b.texture={sampleType:'float',viewDimension:'3d'};break;
           case 'Texture':b.texture={sampleType:'float'};break;case 'DepthTexture':b.texture={sampleType:'depth'};break;case 'TextureArray':b.texture={sampleType:'float',viewDimension:'2d-array'};break;
           case 'Sampler':b.sampler={type:'filtering'};break;case 'ComparisonSampler':b.sampler={type:'comparison'};break;
           default:if(computeCommands){
@@ -816,6 +816,7 @@ export class RingDevice {
               const [shape,format]=e.kind.name.slice('StorageTexture'.length).split('Write');
               b.storageTexture={access:'write-only',format:format.toLowerCase(),...(shape?{viewDimension:shape==='3d'?'3d':'2d-array'}:{})};
             }
+            else if(e.kind.name==='Texture3dUnfilterable')b.texture={sampleType:'unfilterable-float',viewDimension:'3d'};
             else if(e.kind.name==='TextureUnfilterable')b.texture={sampleType:'unfilterable-float'};
             else if(e.kind.name==='TextureUint')b.texture={sampleType:'uint'};
             else fail('binding kind');
