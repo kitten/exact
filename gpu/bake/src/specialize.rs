@@ -27,6 +27,19 @@ impl SpecializedShader {
         let info = Validator::new(ValidationFlags::all(), Capabilities::all())
             .validate(&module)
             .map_err(|e| e.emit_to_string(wgsl))?;
+        if mode == Specialization::Native {
+            // process_overrides folds dependencies into literals. A later
+            // driver override cannot update the folded dependent value.
+            let kinds = naga::proc::ExpressionKindTracker::from_arena(&module.global_expressions);
+            for (_, constant) in module.overrides.iter() {
+                if constant.init.is_some_and(|init| !kinds.is_const(init)) {
+                    let name = constant.name.as_deref().unwrap_or("<unnamed>");
+                    return Err(format!(
+                        "{name}: use baked specialization for dependent defaults"
+                    ));
+                }
+            }
+        }
         let mut sorted = BTreeMap::new();
         for &(key, value) in values {
             if !value.is_finite() || sorted.insert(key, value).is_some() {
@@ -140,7 +153,7 @@ fn native(wgsl: &str, module: &Module, resolved: &Module) -> Result<Shader, Stri
         {
             let Expression::Literal(value) = resolved.global_expressions[c.init] else {
                 return Err(format!(
-                    "{name}: use baked specialization for dependent defaults"
+                    "{name}: native specialization requires a scalar literal after folding"
                 ));
             };
             bindings.insert(name, (id, value));
@@ -313,6 +326,26 @@ mod tests {
         override tint:f32=0.5; override enabled:bool=true;
         @group(0) @binding(0) var<storage,read_write> output:u32;
         @compute @workgroup_size(1) fn main(){if enabled {output=a+b+1u+u32(tint);}}";
+    #[test]
+    fn dependent_defaults_require_baked_specialization() {
+        let source = "override a:u32=1u; override b:u32=a+1u;
+            @group(0) @binding(0) var<storage,read_write> data:u32;
+            @compute @workgroup_size(1) fn main(){data=b;}";
+        let values = [("a", 5.)];
+        assert!(SpecializedShader::new(source, &values, Specialization::Native).is_err());
+        let baked = SpecializedShader::new(source, &values, Specialization::Baked).unwrap();
+        let module = &baked.0.module;
+        let (_, b) = module
+            .constants
+            .iter()
+            .find(|(_, c)| c.name.as_deref() == Some("b"))
+            .unwrap();
+        assert!(matches!(
+            module.global_expressions[b.init],
+            Expression::Literal(Literal::U32(6))
+        ));
+    }
+
     #[test]
     fn structural_overrides_and_identity() {
         let src = "override width:u32; @compute @workgroup_size(width) fn main(){}";
