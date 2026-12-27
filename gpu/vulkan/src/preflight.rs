@@ -61,6 +61,7 @@ pub(super) struct Preflight<'a> {
     buffer_sizes: BTreeMap<u32, u64>,
     /// This frame's samplers: comparison, and linear filtering at any level.
     samplers: BTreeMap<u32, (bool, bool)>,
+    mesh_pipelines: std::collections::BTreeSet<u32>,
     minimums: BTreeMap<u32, Minimums>,
     compute_minimums: BTreeMap<u32, Minimums>,
     compute_pipeline: Option<u32>,
@@ -84,6 +85,7 @@ impl<'a> Preflight<'a> {
             caps: device.capabilities(),
             modules: BTreeMap::new(),
             samplers: BTreeMap::new(),
+            mesh_pipelines: Default::default(),
             minimums: BTreeMap::new(),
             compute_minimums: BTreeMap::new(),
             compute_pipeline: None,
@@ -354,10 +356,44 @@ impl<'a> Preflight<'a> {
                     .iter()
                     .map(|g| view.bindings(g))
                     .collect::<Result<Vec<_>, _>>()?;
-                layout_totals(&sets, limits)?
+                layout_totals(&sets, limits)?;
+                if let Some(storage) = self.cx.mesh_program().and_then(|p| p.storage) {
+                    let matches = sets.iter().filter(|s| storage.matches(s)).count();
+                    if matches > 1 {
+                        return Err("ambiguous Vulkan mesh storage layout".into());
+                    }
+                    if matches == 1
+                        && let Some(array) = storage.array
+                    {
+                        let count = sets
+                            .iter()
+                            .flat_map(|s| s.iter())
+                            .filter(|e| cv::binding(e.kind) == vk::DescriptorType::STORAGE_BUFFER)
+                            .count();
+                        if count + array.windows.len()
+                            > limits.max_descriptor_set_storage_buffers as usize
+                        {
+                            return Err("Vulkan mesh storage descriptor limit exceeded".into());
+                        }
+                    }
+                }
             }
             CreateRenderPipeline(h, d) => {
                 let minimums = self.pipeline(d, &view)?;
+                if let Some(program) = self.cx.mesh_program()
+                    && arena(self.frame, d.vertex_entry)? == program.vertex.as_bytes()
+                {
+                    if let Some(storage) = program.storage {
+                        let group = view
+                            .layout(&d.layout)?
+                            .get(storage.group as usize)
+                            .ok_or("missing mesh storage group")?;
+                        if !storage.matches(view.bindings(group)?) {
+                            return Err("Vulkan mesh storage layout mismatch".into());
+                        }
+                    }
+                    self.mesh_pipelines.insert(h.index);
+                }
                 self.minimums.insert(h.index, minimums);
             }
             BeginRenderPass(desc) => {
@@ -559,6 +595,25 @@ impl<'a> Preflight<'a> {
                 checked
             }
         };
+        if let Some(program) = self.cx.mesh_program() {
+            let index = self.pass.pipeline.expect("validated pipeline");
+            let mesh = if self.minimums.contains_key(&index) {
+                self.mesh_pipelines.contains(&index)
+            } else {
+                matches!(self.live(Kind::RenderPipeline,index),Some(Object::RenderPipeline(p)) if p.mesh)
+            };
+            if mesh {
+                let DrawIndirect(h, offset) = c else {
+                    return Err("mesh pipeline requires DrawIndirect".into());
+                };
+                program
+                    .grid(
+                        *offset,
+                        self.buffer_size(h.index).ok_or("missing mesh grid")?,
+                    )
+                    .ok_or("mesh grid outside indirect buffer")?;
+            }
+        }
         let (span, instances, indexed) = match c {
             Draw(s, i) => (s, i, false),
             DrawIndexed(s, _, i) => (s, i, true),

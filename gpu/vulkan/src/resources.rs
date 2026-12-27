@@ -86,8 +86,9 @@ resources! {
     ComputePipeline(compute_pipeline, ComputeState),
 }
 
+pub(crate) type MeshModule = (vk::ShaderStageFlags, ffi::Owned<vk::ShaderModule>);
 pub(super) struct Shader {
-    pub page_modules: Option<(&'static str, Vec<ffi::Owned<vk::ShaderModule>>)>,
+    pub mesh_modules: Option<(&'static str, Vec<MeshModule>)>,
     pub artifact: BakedVulkanShader,
     /// The module of each reflected entry, in the reflection's order.
     pub modules: Vec<ffi::Owned<vk::ShaderModule>>,
@@ -316,6 +317,7 @@ impl Sampler {
 pub(super) struct GroupLayout {
     raw: ffi::Owned<vk::DescriptorSetLayout>,
     entries: BTreeMap<u32, BindingLayout>,
+    storage: Option<MeshStorage>,
 }
 
 impl GroupLayout {
@@ -341,19 +343,34 @@ impl GroupLayout {
         #[cfg(test)]
         crate::model::matched()
             .log(|| format!("set layout: flags none, nothing chained, {slots:?}"));
-        if cx.page_mesh.is_some() && entries.iter().map(|e| e.binding).eq([0, 1, 2, 3, 4, 5, 15]) {
-            slots[6].stage_flags |= vk::ShaderStageFlags::MESH_EXT;
-            slots.push(
-                vk::DescriptorSetLayoutBinding::default()
-                    .binding(14)
-                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                    .descriptor_count(12)
-                    .stage_flags(vk::ShaderStageFlags::MESH_EXT),
-            );
+        let storage = cx
+            .mesh_program()
+            .and_then(|p| p.storage)
+            .filter(|s| s.matches(entries));
+        if let Some(s) = storage {
+            let mut flags = vk::ShaderStageFlags::MESH_EXT;
+            if cx.mesh_program().is_some_and(|p| p.task.is_some()) {
+                flags |= vk::ShaderStageFlags::TASK_EXT;
+            }
+            for slot in &mut slots {
+                if s.direct.contains(&slot.binding) {
+                    slot.stage_flags |= flags;
+                }
+            }
+            if let Some(array) = s.array {
+                slots.push(
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(array.binding)
+                        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                        .descriptor_count(array.windows.len() as u32)
+                        .stage_flags(flags),
+                );
+            }
         }
         let raw = cx.set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&slots))?;
         Ok(Self {
             raw,
+            storage,
             entries: entries.iter().map(|e| (e.binding, e.clone())).collect(),
         })
     }
@@ -389,8 +406,6 @@ impl Group {
         entries: &[Binding],
         r: &Resources<'_>,
     ) -> Result<Self, ffi::Error> {
-        let pages =
-            cx.page_mesh.is_some() && layout.entries.keys().copied().eq([0, 1, 2, 3, 4, 5, 15]);
         let mut slots = Vec::with_capacity(entries.len());
         let mut counts = BTreeMap::new();
         let mut buffers = Vec::new();
@@ -403,8 +418,11 @@ impl Group {
             let binding = &layout.entries[&entry.binding];
             let kind = binding.kind;
             let mut stages = shader_stages(binding.visibility);
-            if pages {
+            if layout.storage.is_some_and(|s| s.reads(entry.binding)) {
                 stages |= Stage::MESH_SHADER_EXT;
+                if cx.mesh_program().is_some_and(|p| p.task.is_some()) {
+                    stages |= Stage::TASK_SHADER_EXT;
+                }
             }
             let descriptor_type = cv::binding(kind);
             *counts.entry(descriptor_type.as_raw()).or_insert(0) += 1;
@@ -489,10 +507,29 @@ impl Group {
             };
             slots.push((entry.binding, descriptor_type, descriptor));
         }
-        if pages {
-            *counts
-                .entry(vk::DescriptorType::STORAGE_BUFFER.as_raw())
-                .or_insert(0) += 12;
+        if let Some(array) = layout.storage.and_then(|s| s.array) {
+            let mut infos = Vec::with_capacity(array.windows.len());
+            for window in array.windows {
+                let Some(BindingResource::Buffer(h, offset, size)) = entries
+                    .iter()
+                    .find(|e| e.binding == window.binding)
+                    .map(|e| &e.resource)
+                else {
+                    return Err("mesh storage source missing".to_string().into());
+                };
+                let length = window
+                    .range(*size)
+                    .ok_or("mesh window outside bound slice".to_string())?;
+                infos.push(
+                    vk::DescriptorBufferInfo::default()
+                        .buffer(r.buffer(h.index).raw())
+                        .offset(offset + window.offset)
+                        .range(length),
+                );
+            }
+            let ty = vk::DescriptorType::STORAGE_BUFFER;
+            *counts.entry(ty.as_raw()).or_insert(0) += infos.len() as u32;
+            slots.push((array.binding, ty, ffi::Descriptor::Buffers(infos)));
         }
         let counts: Vec<_> = counts
             .into_iter()
@@ -507,30 +544,6 @@ impl Group {
                 .pool_sizes(&counts),
         )?;
         let set = cx.descriptor_set(pool.raw, layout.raw.raw, &slots)?;
-        if pages {
-            let stream = entries
-                .iter()
-                .find(|e| e.binding == 1)
-                .ok_or("missing VSM stream".to_string())?;
-            let BindingResource::Buffer(h, 0, 402653184) = stream.resource else {
-                return Err("invalid VSM stream".to_string().into());
-            };
-            let mut geometry = [vk::DescriptorBufferInfo::default(); 4];
-            for (i, info) in geometry.iter_mut().enumerate() {
-                let entry = entries
-                    .iter()
-                    .find(|e| e.binding == 2 + i as u32)
-                    .ok_or("missing VSM source".to_string())?;
-                let BindingResource::Buffer(h, offset, size) = entry.resource else {
-                    return Err("invalid VSM source".to_string().into());
-                };
-                *info = vk::DescriptorBufferInfo::default()
-                    .buffer(r.buffer(h.index).raw())
-                    .offset(offset)
-                    .range(size);
-            }
-            cx.page_banks(set, r.buffer(h.index).raw(), geometry);
-        }
         Ok(Self {
             _pool: pool,
             set,
@@ -550,14 +563,6 @@ pub(super) struct PipelineLayout {
 }
 
 impl PipelineLayout {
-    pub fn page_stream(&self) -> bool {
-        self.groups.len() == 1
-            && self.groups[0]
-                .entries
-                .keys()
-                .copied()
-                .eq([0, 1, 2, 3, 4, 5, 15])
-    }
     fn new(cx: &Rc<ffi::Context>, groups: Vec<Rc<GroupLayout>>) -> Result<Self, ffi::Error> {
         let handles: Vec<_> = groups.iter().map(|g| g.raw.raw).collect();
         #[cfg(test)]
@@ -572,6 +577,7 @@ impl PipelineLayout {
 }
 
 pub(super) struct Pipeline {
+    pub mesh: bool,
     pub raw: ffi::Owned<vk::Pipeline>,
     pub layout: Rc<PipelineLayout>,
     pub minimums: BTreeMap<(u32, u32), u64>,
@@ -629,6 +635,11 @@ struct Pending {
 }
 
 impl Prepared {
+    fn mesh(&self) -> bool {
+        self.stages
+            .iter()
+            .any(|(s, _, _)| *s == vk::ShaderStageFlags::MESH_EXT)
+    }
     /// The record, and the least binding sizes its entries reflect.
     fn new(
         frame: &Frame,
@@ -658,17 +669,13 @@ impl Prepared {
                 CString::new(name).expect("preflight refused a null byte"),
             ));
         }
-        if let Some((vertex, modules)) = &shader.page_modules
+        if let Some((vertex, modules)) = &shader.mesh_modules
             && arena(frame, desc.vertex_entry)? == vertex.as_bytes()
         {
-            stages = [
-                vk::ShaderStageFlags::MESH_EXT,
-                vk::ShaderStageFlags::FRAGMENT,
-            ]
-            .into_iter()
-            .zip(modules)
-            .map(|(stage, m)| (stage, m.raw, CString::new("main").unwrap()))
-            .collect();
+            stages = modules
+                .iter()
+                .map(|(stage, m)| (*stage, m.raw, CString::new("main").unwrap()))
+                .collect();
         }
         let minimums = crate::preflight::minimums(&entries);
         #[cfg(all(test, feature = "corpus"))]
@@ -1072,10 +1079,10 @@ impl<M: Mode> GraphicsQueue<M> {
                     let layout = r.pipeline_layout(d.layout.index).clone();
                     let shader = r.shader(d.shader.index);
                     let name = arena(frame, d.entry).map_err(|e| fail(e.into()))?;
-                    let name = if let Some(program) = cx.page_program()
-                        && name == program.bin.as_bytes()
+                    let name = if let Some((from, to)) = cx.mesh_program().and_then(|p| p.compute)
+                        && name == from.as_bytes()
                     {
-                        program.mesh_bin.as_bytes()
+                        to.as_bytes()
                     } else {
                         name
                     };
@@ -1083,7 +1090,9 @@ impl<M: Mode> GraphicsQueue<M> {
                     let idx = reflected
                         .iter()
                         .position(|e| e.stage == Stages::Compute && e.name.as_bytes() == name)
-                        .expect("preflight matched compute entry");
+                        .ok_or_else(|| {
+                            fail("missing replacement compute shader".to_string().into())
+                        })?;
                     let cname = CString::new(name).expect("preflight refused a null byte");
                     let stage = vk::PipelineShaderStageCreateInfo::default()
                         .stage(vk::ShaderStageFlags::COMPUTE)
@@ -1175,7 +1184,14 @@ fn finish_pipelines<W: crate::presentation_mode::Warmth>(
             let mut tasks = Vec::with_capacity(jobs.len());
             for (at, (p, dealt)) in jobs.into_iter().zip(dealt).enumerate() {
                 let (job, compiler, said) = (p.job, compiler.clone(), said.clone());
-                waiting.push((p.command, p.id, p.layout, p.minimums, p.constant));
+                waiting.push((
+                    p.command,
+                    p.id,
+                    p.layout,
+                    p.minimums,
+                    p.constant,
+                    job.mesh(),
+                ));
                 tasks.push(Box::new(move || {
                     let made = job.compile(&compiler, dealt);
                     // A batch that no longer listens releases the pipeline here.
@@ -1194,7 +1210,16 @@ fn finish_pipelines<W: crate::presentation_mode::Warmth>(
     };
     let waiting = jobs
         .into_iter()
-        .map(|p| (p.command, p.id, p.layout, p.minimums, p.constant))
+        .map(|p| {
+            (
+                p.command,
+                p.id,
+                p.layout,
+                p.minimums,
+                p.constant,
+                p.job.mesh(),
+            )
+        })
         .collect();
     let made = made.into_iter().map(Some).collect();
     stage_made(cx, counters, report, staged, waiting, made)
@@ -1207,6 +1232,7 @@ type Waiting = (
     u32,
     Rc<PipelineLayout>,
     BTreeMap<(u32, u32), u64>,
+    bool,
     bool,
 );
 
@@ -1221,11 +1247,12 @@ fn stage_made(
 ) -> Result<(), Unstaged> {
     let mut failure: Option<Unstaged> = None;
     let mut lost = false;
-    for ((command, id, layout, minimums, constant), made) in waiting.into_iter().zip(made) {
+    for ((command, id, layout, minimums, constant, mesh), made) in waiting.into_iter().zip(made) {
         let (made, read) = made.unwrap_or_else(|| (Err(panicked()), Feedback::default()));
         match made {
             Ok(made) => {
                 let pipeline = Pipeline {
+                    mesh,
                     raw: cx.own_pipeline(made),
                     layout,
                     minimums,

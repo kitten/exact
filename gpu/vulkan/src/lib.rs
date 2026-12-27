@@ -30,7 +30,9 @@ pub use ffi::VulkanBinding;
 pub use ffi::pacing::{AndroidUpdateSource, AndroidWindow};
 #[cfg(feature = "runtime-creation")]
 pub use ffi::provider::VulkanProvider;
-pub use ffi::{PageMesh, VulkanAdapter, clock::monotonic_ns};
+mod mesh;
+pub use ffi::{VulkanAdapter, clock::monotonic_ns};
+pub use mesh::{MeshArray, MeshProgram, MeshStage, MeshStorage, MeshWindow};
 mod generation;
 mod hazards;
 mod host;
@@ -408,14 +410,14 @@ impl<M: Mode> GraphicsQueue<M> {
             staged.insert(
                 key,
                 Rc::new(Shader {
-                    page_modules: if let Some(program) = self.cx.page_program()
+                    mesh_modules: if let Some(program) = self.cx.mesh_program()
                         && artifact
                             .reflection
                             .entries
                             .iter()
                             .any(|e| e.name == program.vertex)
                     {
-                        Some((program.vertex, self.cx.page_modules()?))
+                        Some((program.vertex, self.cx.mesh_modules()?))
                     } else {
                         None
                     },

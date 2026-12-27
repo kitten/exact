@@ -14,7 +14,8 @@ pub(super) struct Scope(pub Stage, pub Access);
 
 /// The stages an access record distinguishes. Visibility is kept per stage, so a barrier that
 /// reached one (stage, access) pair is never taken to cover another.
-const STAGES: [Stage; 12] = [
+const STAGES: [Stage; 13] = [
+    Stage::TASK_SHADER_EXT,
     Stage::MESH_SHADER_EXT,
     Stage::VERTEX_ATTRIBUTE_INPUT,
     Stage::INDEX_INPUT,

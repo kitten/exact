@@ -19,12 +19,11 @@ pub(super) use commands::{Encoder, OwnedEncoder};
 #[cfg(feature = "borrowed-presentation")]
 pub(crate) mod borrowed;
 mod copies;
-mod pages;
-pub use pages::PageMesh;
 mod encode;
 #[cfg(test)]
 mod layer_fault;
 mod legacy_barriers;
+mod mesh_pipeline;
 #[cfg(target_os = "android")]
 pub(super) mod pacing;
 mod pipelines;
@@ -76,7 +75,7 @@ pub(super) type Result<T> = std::result::Result<T, vk::Result>;
 pub(super) type Diagnostics = Mutex<Vec<String>>;
 
 struct Instance {
-    program: Option<&'static crate::PageMesh>,
+    program: Option<&'static crate::MeshProgram>,
     #[cfg(feature = "runtime-creation")]
     external: bool,
     api: u32,
@@ -361,7 +360,7 @@ pub(super) struct Context {
     memory: RefCell<Option<MemoryPools>>,
     extensions: Extensions,
     counted: khr::draw_indirect_count::Device,
-    pub(crate) page_mesh: Option<ext::mesh_shader::Device>,
+    pub(crate) mesh_api: Option<ext::mesh_shader::Device>,
     pub profile: Profile,
     pub sampled_indexing: bool,
     pub extended_storage: bool,
@@ -556,7 +555,7 @@ impl Context {
         let wsi = platform.map(|_| swapchain::Wsi::new(&instance, &raw, &a));
         let mut device = Self {
             counted: khr::draw_indirect_count::Device::new(&instance.raw, &raw),
-            page_mesh: mesh.then(|| ext::mesh_shader::Device::new(&instance.raw, &raw)),
+            mesh_api: mesh.then(|| ext::mesh_shader::Device::new(&instance.raw, &raw)),
             wsi,
             instance,
             queue,
