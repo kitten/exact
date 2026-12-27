@@ -86,7 +86,39 @@ resources! {
     ComputePipeline(compute_pipeline, ComputeState),
 }
 
+pub(super) struct Specialization {
+    entries: Vec<vk::SpecializationMapEntry>,
+    data: Vec<u8>,
+}
+
+impl Specialization {
+    pub(super) fn new(constants: &exact_gpu_manifest::PipelineConstants) -> Option<Arc<Self>> {
+        if constants.values().len() == 0 {
+            return None;
+        }
+        let mut data = Vec::new();
+        let mut entries = Vec::new();
+        for (id, value) in constants.values() {
+            entries.push(vk::SpecializationMapEntry {
+                constant_id: u32::from(id),
+                offset: data.len() as u32,
+                size: 4,
+            });
+            // Vulkan bool constants use VkBool32.
+            data.extend(value.bits().to_ne_bytes());
+        }
+        Some(Arc::new(Self { entries, data }))
+    }
+
+    fn info(&self) -> vk::SpecializationInfo<'_> {
+        vk::SpecializationInfo::default()
+            .map_entries(&self.entries)
+            .data(&self.data)
+    }
+}
+
 pub(super) struct Shader {
+    pub constants: Option<Arc<Specialization>>,
     pub page_modules: Option<(&'static str, Vec<ffi::Owned<vk::ShaderModule>>)>,
     pub artifact: BakedVulkanShader,
     /// The module of each reflected entry, in the reflection's order.
@@ -619,6 +651,7 @@ const PIPELINE_BATCH: usize = 8;
 /// A pipeline's create record as plain data of its own, which any thread assembles and
 /// compiles: it borrows nothing of the frame or the device.
 struct Prepared {
+    constants: Option<Arc<Specialization>>,
     desc: PipelineDesc,
     stages: Vec<(vk::ShaderStageFlags, vk::ShaderModule, CString)>,
     layout: vk::PipelineLayout,
@@ -690,6 +723,7 @@ impl Prepared {
         #[cfg(all(test, feature = "corpus"))]
         let fresh = probe::words(&stages, shader);
         let prepared = Self {
+            constants: shader.constants.clone(),
             desc: desc.clone(),
             stages,
             layout,
@@ -738,14 +772,20 @@ impl Prepared {
         create: impl FnOnce(vk::GraphicsPipelineCreateInfo<'_>, &[vk::Format]) -> T,
     ) -> (T, Feedback) {
         let desc = &self.desc;
+        let constants = self.constants.as_deref().map(Specialization::info);
         let stages: Vec<_> = self
             .stages
             .iter()
             .map(|(stage, module, name)| {
-                vk::PipelineShaderStageCreateInfo::default()
+                let stage = vk::PipelineShaderStageCreateInfo::default()
                     .stage(*stage)
                     .module(*module)
-                    .name(name)
+                    .name(name);
+                if let Some(info) = &constants {
+                    stage.specialization_info(info)
+                } else {
+                    stage
+                }
             })
             .collect();
         let mut bindings = Vec::new();
@@ -869,9 +909,10 @@ impl Prepared {
         };
         #[cfg(test)]
         self.matched.log(|| {
+            let specialization=if constants.is_some(){"native"}else{"no"};
             let entries: Vec<_> = self.stages.iter().map(|(stage, _, name)| (stage, name)).collect();
             format!(
-                "pipeline: flags {:?}, stages {entries:?} with no specialization, vertex bindings {bindings:?}, attributes {attributes:?}, {assembly:?}, {viewport:?}, {raster:?}, {sample:?}, {depth:?}, blend attachments {blends:?}, dynamic states {:?}, render pass {:?}, rendering formats {formats:?}, creation feedback chained {}",
+                "pipeline: flags {:?}, stages {entries:?} with {specialization} specialization, vertex bindings {bindings:?}, attributes {attributes:?}, {assembly:?}, {viewport:?}, {raster:?}, {sample:?}, {depth:?}, blend attachments {blends:?}, dynamic states {:?}, render pass {:?}, rendering formats {formats:?}, creation feedback chained {}",
                 info.flags,
                 &states[..count],
                 self.pass,
@@ -1105,6 +1146,12 @@ impl<M: Mode> GraphicsQueue<M> {
                         .stage(vk::ShaderStageFlags::COMPUTE)
                         .module(shader.modules[idx].raw)
                         .name(&cname);
+                    let constants = shader.constants.as_deref().map(Specialization::info);
+                    let stage = if let Some(info) = &constants {
+                        stage.specialization_info(info)
+                    } else {
+                        stage
+                    };
                     let info = vk::ComputePipelineCreateInfo::default()
                         .stage(stage)
                         .layout(layout.raw.raw);
@@ -1302,4 +1349,20 @@ fn probe_made<W: crate::presentation_mode::Warmth>(
     });
     cx.trace.borrow_mut().warming += warming;
     Some(made)
+}
+
+#[test]
+fn specialization_offsets_and_boolean_width() {
+    use exact_gpu_manifest::{ConstantValue, PipelineConstants};
+    let constants =
+        PipelineConstants::new(&[(5, ConstantValue::I32(-3)), (2, ConstantValue::Bool(true))])
+            .unwrap();
+    let data = Specialization::new(&constants).unwrap();
+    let info = data.info();
+    assert_eq!((info.map_entry_count, info.data_size), (2, 8));
+    assert_eq!(data.entries[1].offset, 4);
+    assert_eq!(
+        data.data,
+        [1u32.to_ne_bytes(), (-3i32).to_ne_bytes()].concat()
+    );
 }

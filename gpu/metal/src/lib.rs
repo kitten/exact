@@ -79,7 +79,11 @@ pub use window::{Session, ShownAs, UNSEEN_CAUSES, WINDOW_FORMAT, WindowLayer};
 type Obj<T> = Retained<ProtocolObject<T>>;
 type Encoder = ProtocolObject<dyn MTLRenderCommandEncoder>;
 /// Each registered entry with one library for each of its stages, in the stages' order.
-type Libraries = BTreeMap<(ShaderKey, [u8; 32]), (BakedMetalVariant, Vec<Obj<dyn MTLLibrary>>)>;
+struct StageLibraries {
+    raw: Vec<Obj<dyn MTLLibrary>>,
+    constants: PipelineConstants,
+}
+type Libraries = BTreeMap<(ShaderKey, [u8; 32]), (BakedMetalVariant, StageLibraries)>;
 const SOURCE_SHADER_REFUSAL: &str =
     "WGSL shader refused on native executor; fix: run exact-gpu-bake";
 
@@ -360,10 +364,39 @@ impl MetalDevice {
             .map(|(_, (variant, _))| &variant.reflection)
     }
     pub fn register_shaders(&mut self, variants: Vec<BakedMetalVariant>) -> Result<(), String> {
+        self.install(variants, PipelineConstants::default())
+    }
+
+    /// Register another pipeline configuration of a validated native bake.
+    /// Use constants.key(original_key) in the frame.
+    pub fn register_specialized(
+        &mut self,
+        variants: Vec<BakedMetalVariant>,
+        constants: PipelineConstants,
+    ) -> Result<(), String> {
+        let variants = variants
+            .into_iter()
+            .map(|v| v.specialized(&constants))
+            .collect::<Result<_, _>>()?;
+        self.install(variants, constants)
+    }
+
+    fn install(
+        &mut self,
+        variants: Vec<BakedMetalVariant>,
+        constants: PipelineConstants,
+    ) -> Result<(), String> {
         let registered = ffi::native("register shaders", || -> Result<_, String> {
             let mut reflections = BTreeMap::new();
             for v in &variants {
                 v.verify(target(), BUFFER_LIMIT, TEXTURE_LIMIT, SAMPLER_LIMIT)?;
+                if v.requires_compute_subgroups
+                    && !self
+                        .capabilities()
+                        .contains(Capabilities::COMPUTE_SUBGROUPS)
+                {
+                    return Err("Metal shader requires ComputeSubgroups; request it or select a portable shader".into());
+                }
                 if v.stages.iter().any(|s| s.sizes_buffer_fields.len() > 1024) {
                     return Err("Metal stage sizes exceed inline bytes limit".into());
                 }
@@ -387,7 +420,13 @@ impl MetalDevice {
                             .map_err(|e| ffi::error_text(Some(&e)))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                registered.push((v, libraries));
+                registered.push((
+                    v,
+                    StageLibraries {
+                        raw: libraries,
+                        constants: constants.clone(),
+                    },
+                ));
             }
             Ok(registered)
         })??;
@@ -605,7 +644,9 @@ impl MetalDevice {
             next.set_async_compute(self.async_compute);
             next.completion = self.completion;
             next.measure_elapsed = self.measure_elapsed;
-            next.register_shaders(self.shaders.values().map(|(v, _)| v.clone()).collect())?;
+            for (v, libraries) in self.shaders.values() {
+                next.install(vec![v.clone()], libraries.constants.clone())?;
+            }
             self.table.reset(generation);
             let identity = next.adapter_identity();
             next.table = std::mem::replace(&mut self.table, next.table).with_adapter(identity);
@@ -1253,6 +1294,13 @@ fn probe_capabilities(raw: &ProtocolObject<dyn MTLDevice>) -> Capabilities {
     let apple = raw.supportsFamily(MTLGPUFamily::Apple1);
     let base = raw.supportsFamily(MTLGPUFamily::Apple3) || raw.supportsFamily(MTLGPUFamily::Mac2);
     let mut supported = Capabilities::default();
+    if !cfg!(target_env = "sim")
+        && (raw.supportsFamily(MTLGPUFamily::Apple7)
+            || raw.supportsFamily(MTLGPUFamily::Mac2)
+            || raw.supportsFamily(MTLGPUFamily::Metal3))
+    {
+        supported = supported | Capabilities::COMPUTE_SUBGROUPS;
+    }
     for (caps, available) in [
         (
             Capabilities::BASE_INSTANCE | Capabilities::INDIRECT_FIRST_INSTANCE,

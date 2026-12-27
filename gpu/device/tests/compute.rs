@@ -172,8 +172,8 @@ fn seeded_compute_ordering_hazards_and_format_refusals() {
             .contains("unclosed compute pass")
     );
 
-    // 3. Rg16Float is NOT storage-capable in core WebGPU -> refused.
-    let rg16_storage = Frame {
+    // 3. Linear RG16 storage is supported. An sRGB storage view is invalid.
+    let storage = |format| Frame {
         commands: vec![Command::CreateTexture(
             h(0),
             TextureDesc {
@@ -181,7 +181,7 @@ fn seeded_compute_ordering_hazards_and_format_refusals() {
                     width: 4,
                     height: 4,
                 },
-                format: Format::Rg16Float,
+                format,
                 usage: TextureUsage::STORAGE_BINDING,
                 samples: SampleCount::One,
                 layers: 0,
@@ -189,8 +189,9 @@ fn seeded_compute_ordering_hazards_and_format_refusals() {
         )],
         bytes: Vec::new(),
     };
+    validate(&storage(Format::Rg16Float), &table).unwrap();
     assert!(
-        validate(&rg16_storage, &table)
+        validate(&storage(Format::Rgba8UnormSrgb), &table)
             .unwrap_err()
             .reason
             .contains("storage texture descriptor")

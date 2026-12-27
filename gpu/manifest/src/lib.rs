@@ -1,5 +1,7 @@
 //! The Metal library registration record (LLP 1187 D2 and D3).
 #![forbid(unsafe_code)]
+mod constants;
+pub use constants::{ConstantValue, PipelineConstants};
 use exact_gpu_device::{
     BindingKind, ScalarKind, ShaderEntryReflection, ShaderKey, ShaderReflection, Stages,
     VertexFormat, VertexInput, VertexLayout,
@@ -77,6 +79,7 @@ pub struct MetalStageSlots {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BakedMetalVariant {
+    pub requires_compute_subgroups: bool,
     pub key: ShaderKey,
     pub vertex_layouts_hash: [u8; 32],
     /// The layouts the digest names. They decide which vertex entries the record holds.
