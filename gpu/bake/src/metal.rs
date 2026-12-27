@@ -149,8 +149,19 @@ pub(super) fn translate(
         let [name] = <[_; 1]>::try_from(info.entry_point_names)
             .map_err(|_| format!("{}: one translated entry", stage.entry_wgsl))?;
         stage.entry_msl = name.map_err(|e| format!("{}: {e}", stage.entry_wgsl))?;
-        let msl = if is_compute && msl.contains("\n, threadgroup ") {
-            static_scratch(&msl)?
+        let msl = if is_compute {
+            let index = entries
+                .iter()
+                .position(|e| e.name == stage.entry_wgsl)
+                .unwrap();
+            let usage = shader.info.get_entry_point(index);
+            let count = shader
+                .module
+                .global_variables
+                .iter()
+                .filter(|(h, v)| v.space == naga::AddressSpace::WorkGroup && !usage[*h].is_empty())
+                .count();
+            static_scratch(msl, count)?
         } else {
             msl
         };
@@ -162,31 +173,46 @@ pub(super) fn translate(
 // Naga emits fixed WGSL workgroup variables as unbound threadgroup
 // references. Exact has no dynamic threadgroup argument table. Declare
 // these variables in the kernel, retaining Naga's initialization and barriers.
-fn static_scratch(msl: &str) -> Result<String, String> {
+fn static_scratch(msl: String, expected: usize) -> Result<String, String> {
+    if expected == 0 {
+        return Ok(msl);
+    }
     let (head, kernel) = msl
         .split_once("kernel void ")
         .ok_or("missing Metal kernel")?;
-    let (args, body) = kernel
+    let (signature, body) = kernel
         .split_once(") {\n")
         .ok_or("missing Metal kernel body")?;
-    let mut result = format!("{head}kernel void ");
-    let mut locals = String::new();
-    for line in args.split_inclusive('\n') {
-        if let Some(arg) = line.strip_prefix(", threadgroup ") {
-            let (ty, name) = arg
-                .trim_end()
-                .split_once("& ")
+    let (name, args) = signature.split_once('(').ok_or("missing Metal arguments")?;
+    let mut result = format!("{head}kernel void {name}(\n");
+    let mut locals = Vec::new();
+    let mut separator = "  ";
+    // The pinned writer prints one argument per line, with the comma on
+    // the following line. Removing argument zero changes the next prefix.
+    for line in args.lines().filter(|l| !l.trim().is_empty()) {
+        let arg = line.trim().trim_start_matches(',').trim_start();
+        if let Some(reference) = arg.strip_prefix("threadgroup ") {
+            let (ty, name) = reference
+                .rsplit_once("& ")
                 .ok_or("unexpected threadgroup argument")?;
-            locals.push_str(&format!("    threadgroup {ty} {name};\n"));
+            locals.push(format!("    threadgroup {ty} {name};\n"));
         } else {
-            result.push_str(line);
+            result.push_str(separator);
+            result.push_str(arg);
+            result.push('\n');
+            separator = ", ";
         }
     }
-    if locals.is_empty() {
-        return Err("missing static threadgroup scratch".into());
+    if locals.len() != expected {
+        return Err(format!(
+            "{name}: expected {expected} threadgroup arguments, found {}",
+            locals.len()
+        ));
     }
     result.push_str(") {\n");
-    result.push_str(&locals);
+    for local in locals {
+        result.push_str(&local);
+    }
     result.push_str(body);
     Ok(result)
 }
@@ -351,4 +377,14 @@ fn vertex_mappings(layouts: &[VertexLayout]) -> Result<Vec<msl::VertexBufferMapp
         });
     }
     Ok(mappings)
+}
+
+#[test]
+fn first_scratch_argument_and_changed_writer_syntax() {
+    let source = "kernel void f(\n  threadgroup T& a\n, uint i\n) {\n}";
+    assert_eq!(
+        static_scratch(source.into(), 1).unwrap(),
+        "kernel void f(\n  uint i\n) {\n    threadgroup T a;\n}"
+    );
+    assert!(static_scratch(source.into(), 2).is_err());
 }

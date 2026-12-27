@@ -306,3 +306,29 @@ fn workgroup_arrays_are_static_kernel_storage() {
     assert!(!signature.contains("threadgroup "), "{source}");
     assert!(body.contains("threadgroup ") && body.contains("threadgroup_barrier"));
 }
+
+#[test]
+fn atomic_scratch_used_by_a_helper_is_local_to_its_entry() {
+    let translation = crate::translate_metal(
+        "var<workgroup> keys: array<atomic<u32>, 128>;
+         fn claim(i:u32) { atomicExchange(&keys[i], 1u); }
+         @compute @workgroup_size(8,8) fn mark(@builtin(local_invocation_index) i:u32) { claim(i); }
+         @compute @workgroup_size(1) fn other() {}",
+        &[],
+    )
+    .unwrap();
+    let kernel = translation.sources[0].split_once("kernel void ").unwrap().1;
+    let (args, body) = kernel.split_once(") {").unwrap();
+    assert!(!args.contains("threadgroup "), "{kernel}");
+    assert!(
+        body.contains("threadgroup ") && body.contains("threadgroup_barrier"),
+        "{kernel}"
+    );
+    assert!(
+        !translation.sources[1]
+            .split_once("kernel void ")
+            .unwrap()
+            .1
+            .contains("threadgroup ")
+    );
+}
