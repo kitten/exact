@@ -1262,6 +1262,13 @@ fn probe_capabilities(raw: &ProtocolObject<dyn MTLDevice>) -> Capabilities {
     let apple = raw.supportsFamily(MTLGPUFamily::Apple1);
     let base = raw.supportsFamily(MTLGPUFamily::Apple3) || raw.supportsFamily(MTLGPUFamily::Mac2);
     let mut supported = Capabilities::default();
+    if !cfg!(target_env = "sim")
+        && (raw.supportsFamily(MTLGPUFamily::Apple7)
+            || raw.supportsFamily(MTLGPUFamily::Mac2)
+            || raw.supportsFamily(MTLGPUFamily::Metal3))
+    {
+        supported = supported | Capabilities::COMPUTE_SUBGROUPS;
+    }
     for (caps, available) in [
         (
             Capabilities::BASE_INSTANCE | Capabilities::INDIRECT_FIRST_INSTANCE,

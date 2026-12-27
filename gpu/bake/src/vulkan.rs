@@ -127,6 +127,12 @@ fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String> {
         capabilities: Some(
             [
                 Capability::Shader,
+                Capability::GroupNonUniform,
+                Capability::GroupNonUniformVote,
+                Capability::GroupNonUniformArithmetic,
+                Capability::GroupNonUniformBallot,
+                Capability::GroupNonUniformShuffle,
+                Capability::GroupNonUniformShuffleRelative,
                 Capability::Float16,
                 Capability::ImageQuery,
                 Capability::StorageImageExtendedFormats,
@@ -328,4 +334,19 @@ mod tests {
         let error = validator.validate_module(&artifact.modules[0]).unwrap_err();
         assert!(error.contains("word count"), "{error}");
     }
+}
+
+#[test]
+fn subgroup_arithmetic_and_broadcast_are_visible_in_the_module() {
+    let shader = Shader::parse(
+        "@group(0) @binding(0) var<storage,read_write> out: u32;
+        @compute @workgroup_size(32) fn sum(@builtin(local_invocation_index) i:u32) {
+            out = subgroupBroadcastFirst(i) + subgroupExclusiveAdd(i);
+        }",
+    )
+    .unwrap();
+    let modules = translate_modules(&shader).unwrap();
+    assert!(exact_gpu_manifest::vulkan::spirv_uses_subgroups(
+        &modules[0]
+    ));
 }
