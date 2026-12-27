@@ -1,6 +1,6 @@
 //! Persistent compute plans for word-addressed storage buffers.
 //! Create a plan once, record setup once per device generation, then dispatch
-//! whenever the input changes. The count and all intermediate data stay on GPU.
+//! whenever the input changes. Compaction counts and scratch data stay on the GPU.
 #![forbid(unsafe_code)]
 use exact_gpu_device::*;
 mod bindings;
@@ -43,18 +43,15 @@ pub enum Operation {
         reduction: Reduction,
         granted: Capabilities,
     },
-    /// One wrapping u32 prefix per record.
+    /// Wrapping sum of all preceding fields.
     Exclusive,
+    /// Wrapping sum through the current field.
     Inclusive,
     /// Copy whole records with a nonzero field in input order. Write the
     /// number copied to a separate word in the destination buffer.
-    Compact {
-        count_word: u32,
-    },
+    Compact { count_word: u32 },
     /// Stable ascending order by the low 1..=32 bits of the selected field.
-    RadixSort {
-        bits: u32,
-    },
+    RadixSort { bits: u32 },
 }
 
 /// Bake each needed module once and select its registered handle at setup.
@@ -96,12 +93,26 @@ impl Kernel {
     }
 }
 
+const LANES: u32 = 128;
+
+#[derive(Clone, Copy)]
+struct Level {
+    length: u32,
+    base: u32,
+    parent: u32,
+}
+
+struct Step {
+    params: [u32; 12],
+    groups: u32,
+}
+
 pub struct Plan {
     kernel: Kernel,
     input_words: u32,
     output_words: u32,
     scratch_words: u32,
-    steps: Vec<[u32; 12]>,
+    steps: Vec<Step>,
 }
 
 impl Plan {
@@ -114,7 +125,7 @@ impl Plan {
             field,
             count,
         } = records;
-        if field >= stride || count > 65535 * 128 {
+        if field >= stride || count > 65535 * LANES {
             return Err(
                 "select a field inside each record and at most 65535 groups of 128 records",
             );
@@ -149,103 +160,95 @@ impl Plan {
             );
         }
 
-        if let Operation::Reduce { granted, .. } = op {
-            let kernel = if granted.has(Capability::ComputeSubgroups) {
+        let kernel = match op {
+            Operation::Reduce { granted, .. } if granted.has(Capability::ComputeSubgroups) => {
                 Kernel::Subgroup
+            }
+            Operation::Reduce { .. } => Kernel::Tree,
+            _ => Kernel::Scan,
+        };
+        // Each level writes one total per block into the following level.
+        // Only scans need space for the first level's per-record ranks.
+        let mut levels = Vec::new();
+        let mut base = 0;
+        let mut length = count;
+        loop {
+            let parent = if levels.is_empty() && kernel != Kernel::Scan {
+                0
             } else {
-                Kernel::Tree
+                base + length.max(1)
             };
-            let mut length = count;
-            let mut base = 0;
-            let mut parent = 0;
-            let mut steps = vec![];
-            loop {
-                let stage = u32::from(!steps.is_empty());
-                steps.push([
+            levels.push(Level {
+                length,
+                base,
+                parent,
+            });
+            base = parent;
+            if length <= LANES {
+                break;
+            }
+            length = length.div_ceil(LANES);
+        }
+        let total = base;
+        let mut steps = vec![];
+        let mut push = |operation, argument, stage, level: Level| {
+            let Level {
+                length,
+                base,
+                parent,
+            } = level;
+            // Matches Params in common.wgsl. Empty compactions and reductions
+            // still dispatch one block to publish their count or identity.
+            steps.push(Step {
+                groups: length.div_ceil(LANES).max(1),
+                params: [
                     count,
                     start,
                     stride,
                     field,
                     output_word,
                     operation,
-                    0,
+                    argument,
                     stage,
                     length,
                     base,
                     parent,
-                    0,
-                ]);
-                if length <= 128 {
-                    break;
-                }
-                length = length.div_ceil(128);
-                base = parent;
-                parent += length;
-            }
-            return Ok(Self {
-                kernel,
-                input_words,
-                output_words,
-                scratch_words: parent.max(1),
-                steps,
+                    total,
+                ],
             });
-        }
-
-        // Each level holds local exclusive ranks. Its block totals are the
-        // next level's input. The final single word remains the grand total.
-        let mut levels = Vec::new();
-        let mut base = 0;
-        let mut length = count;
-        loop {
-            let parent = base + length.max(1);
-            levels.push((length, base, parent));
-            base = parent;
-            if length <= 128 {
-                break;
-            }
-            length = length.div_ceil(128);
-        }
-        let total = base;
-        let mut steps = vec![];
-        let mut push = |operation, argument, stage, (length, base, parent)| {
-            steps.push([
-                count,
-                start,
-                stride,
-                field,
-                output_word,
-                operation,
-                argument,
-                stage,
-                length,
-                base,
-                parent,
-                total,
-            ]);
         };
-        let (passes, indices) = match op {
-            Operation::RadixSort { bits } => (bits, 2 * count),
-            _ => (1, 0),
-        };
-        for bit in 0..passes {
-            let operation = if operation == 3 && bit + 1 == passes {
-                4
-            } else {
-                operation
+        let scratch_words = if kernel == Kernel::Scan {
+            let (passes, indices) = match op {
+                Operation::RadixSort { bits } => (bits, 2 * count),
+                _ => (1, 0),
             };
-            for &level in &levels {
-                push(operation, argument + bit, 0, level);
+            for bit in 0..passes {
+                // The last radix pass scatters records instead of indices.
+                let mode = if operation == 3 && bit + 1 == passes {
+                    4
+                } else {
+                    operation
+                };
+                for &level in &levels {
+                    push(mode, argument + bit, 0, level);
+                }
+                for &level in levels.iter().rev().skip(1) {
+                    push(mode, argument + bit, 1, level);
+                }
+                push(mode, argument + bit, 2, levels[0]);
             }
-            for &level in levels.iter().rev().skip(1) {
-                push(operation, argument + bit, 1, level);
+            total + 1 + indices
+        } else {
+            for (i, &level) in levels.iter().enumerate() {
+                push(operation, 0, u32::from(i != 0), level);
             }
-            push(operation, argument + bit, 2, levels[0]);
-        }
+            total.max(1)
+        };
         Ok(Self {
-            kernel: Kernel::Scan,
+            kernel,
             input_words,
             output_words,
-            scratch_words: total + 1 + indices,
+            scratch_words,
             steps,
         })
     }

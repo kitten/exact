@@ -291,3 +291,69 @@ mod native {
         }
     }
 }
+
+#[test]
+fn replay_and_retire_bindings_across_frames() {
+    let plan = Plan::new(Records::words(257), Operation::RadixSort { bits: 32 }, 0).unwrap();
+    let mut table = ResourceTable::new(1, Capabilities(0));
+    let input = Handle::new(0, 1);
+    let output = Handle::new(1, 1);
+    let shader = Handle::new(0, 1);
+    let bytes = plan.kernel().wgsl().as_bytes().to_vec();
+    let mut setup = Frame {
+        commands: vec![
+            Command::CreateShaderModule(
+                shader,
+                ByteRange {
+                    offset: 0,
+                    length: bytes.len() as u32,
+                },
+                plan.kernel().requires(),
+            ),
+            Command::CreateBuffer(
+                input,
+                BufferDesc {
+                    size: plan.input_bytes(),
+                    usage: BufferUsage::STORAGE,
+                },
+            ),
+            Command::CreateBuffer(
+                output,
+                BufferDesc {
+                    size: plan.output_bytes(),
+                    usage: BufferUsage::STORAGE,
+                },
+            ),
+        ],
+        bytes,
+    };
+    let prepared = plan.prepare(&mut setup, shader, 2, input, output).unwrap();
+    table.commit(validate(&setup, &table).unwrap());
+    let mut run = Frame {
+        commands: vec![Command::BeginComputePass(ComputePassDesc {
+            reads: vec![],
+            writes: vec![],
+            pass: 0,
+        })],
+        bytes: vec![],
+    };
+    prepared.dispatch(&mut run);
+    run.commands.push(Command::EndComputePass);
+    for _ in 0..2 {
+        table.commit(validate(&run, &table).unwrap());
+    }
+    let mut retire = Frame {
+        commands: vec![],
+        bytes: vec![],
+    };
+    prepared.destroy(&mut retire);
+    table.commit(validate(&retire, &table).unwrap());
+    assert!(validate(&run, &table).is_err());
+    let mut replacement = Frame {
+        commands: vec![],
+        bytes: vec![],
+    };
+    plan.prepare(&mut replacement, shader, 512, input, output)
+        .unwrap();
+    validate(&replacement, &table).unwrap();
+}

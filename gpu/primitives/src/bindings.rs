@@ -46,12 +46,12 @@ impl Plan {
             .checked_add(length + 3)
             .ok_or("frame arena overflow")?;
         for step in &self.steps {
-            for word in step {
+            for word in step.params {
                 frame.bytes.extend(word.to_le_bytes());
             }
             frame
                 .bytes
-                .resize(frame.bytes.len() + 256 - size_of_val(step), 0);
+                .resize(frame.bytes.len() + 256 - size_of_val(&step.params), 0);
         }
         let entry = ByteRange {
             offset: offset + length,
@@ -65,7 +65,7 @@ impl Plan {
             (
                 BindingKind::Uniform,
                 params,
-                size_of_val(&self.steps[0]) as u64,
+                size_of_val(&self.steps[0].params) as u64,
             ),
         ];
         frame.commands.extend([
@@ -132,7 +132,7 @@ impl Plan {
                     })
                     .collect(),
             ));
-            groups.push((group, step[8].div_ceil(128).max(1)));
+            groups.push((group, step.groups));
         }
         Ok(Prepared { pipeline, groups })
     }
@@ -150,5 +150,24 @@ impl Prepared {
                 Command::DispatchWorkgroups(x, 1, 1),
             ]);
         }
+    }
+
+    /// Retire the plan's resources outside a pass. The caller retains both
+    /// storage buffers and the shader. Retired indices cannot be reused.
+    pub fn destroy(self, frame: &mut Frame) {
+        let first = self.pipeline.index;
+        let handle = |index| Handle::new(index, self.pipeline.generation);
+        for (group, _) in self.groups {
+            frame
+                .commands
+                .push(Command::Destroy(Kind::BindGroup, handle(group.index)));
+        }
+        frame.commands.extend([
+            Command::Destroy(Kind::ComputePipeline, handle(first)),
+            Command::Destroy(Kind::PipelineLayout, handle(first)),
+            Command::Destroy(Kind::BindGroupLayout, handle(first)),
+            Command::Destroy(Kind::Buffer, handle(first + 1)),
+            Command::Destroy(Kind::Buffer, handle(first)),
+        ]);
     }
 }

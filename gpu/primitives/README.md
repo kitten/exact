@@ -1,0 +1,54 @@
+# Parallel compute primitives
+
+Use `exact-gpu-primitives` with Exact storage buffers. A plan fixes the number
+and layout of records. Their contents can change every frame. All offsets,
+strides and keys use unsigned 32-bit words.
+
+## Compact page requests
+
+Suppose a page table has a four-word header and four words per page. The
+third word of each page is nonzero when requested. Keep the header in the
+source and write the selected records in order after a count in the output.
+
+```rust
+use exact_gpu_primitives::{Operation, Plan, Records};
+
+let pages = Records { start: 4, stride: 4, field: 2, count: capacity };
+let plan = Plan::new(pages, Operation::Compact { count_word: 0 }, 1)?;
+let prepared = plan.prepare(&mut setup, scan_shader, first, page_table, requests)?;
+```
+
+The caller supplies distinct STORAGE buffers of at least `plan.input_bytes()`
+and `plan.output_bytes()`. Reserve fresh handle indices starting at `first`
+for two buffers, a bind group layout, a pipeline layout, a compute pipeline
+and `plan.dispatches()` bind groups. Each resource kind has its own index space.
+
+Call `prepared.dispatch(&mut frame)` inside a compute pass after producing
+the flags. Subsequent GPU work can read the count at word zero and the
+records starting at word one. The unused tail retains its previous contents.
+Call `prepared.destroy(&mut frame)` outside a pass when retiring the plan.
+The caller owns the shader and both storage buffers throughout.
+
+## Shader selection
+
+Bake `Kernel::Scan.wgsl()` for exclusive and inclusive scans, compaction
+and stable radix sorting. Scans write one packed prefix per input record.
+Sorting uses the selected field's low 1 to 32 bits and copies whole records.
+A scan visits each level of 128-lane blocks upward, propagates offsets
+downward and scatters results. Sorting repeats that sequence once per bit.
+
+For `Operation::Reduce`, pass `device.capabilities()` as `granted`.
+Bake both `Kernel::Tree` and `Kernel::Subgroup` for targets with varying
+support. Register only the selected variant for the device. The tree has
+no subgroup requirement. Both variants write one sum, minimum or maximum.
+
+On Metal and Vulkan, use the normal Exact shader bake with empty vertex
+layouts. Create the shader module with the registered key for
+`plan.kernel()` and its `requires()` flags. Source access is compiled out
+under `exact_baked_shaders`. The native tests in `tests/compute.rs` show
+registration and readback. Linux execution requires a Vulkan adapter and
+the pinned SPIRV-Tools 2025.1 validator.
+
+The one-dimensional dispatch limit is 65,535 groups of 128 records.
+Check device buffer limits as well. Each plan allocates `scratch_bytes()`
+for intermediate values and 256 bytes of parameters per dispatch.
