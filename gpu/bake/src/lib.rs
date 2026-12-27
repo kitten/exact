@@ -11,6 +11,8 @@ pub use rewrite::{
 
 mod compiler;
 mod inspect;
+mod specialize;
+pub use specialize::{Specialization, SpecializedShader};
 mod metal;
 pub use metal::{MetalTranslation, bake_metal, translate_metal};
 

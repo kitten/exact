@@ -12,6 +12,7 @@ use naga::{
 pub(crate) const TRANSLATOR: &str = exact_gpu_manifest::SHADER_TRANSLATOR;
 
 pub(crate) struct Shader {
+    pub constants: Vec<crate::specialize::Constant>,
     pub module: Module,
     pub info: ModuleInfo,
     pub reflection: ShaderReflection,
@@ -21,15 +22,22 @@ pub(crate) struct Shader {
 impl Shader {
     pub fn parse(wgsl: &str) -> Result<Self, String> {
         let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| e.emit_to_string(wgsl))?;
-        if let Some((_, constant)) = module.overrides.iter().next() {
-            return Err(format!(
-                "WGSL override {} is unsupported until pipeline constants are recorded",
-                constant.name.as_deref().unwrap_or("<unnamed>")
-            ));
-        }
         let info = Validator::new(ValidationFlags::all(), Capabilities::all())
             .validate(&module)
             .map_err(|e| e.emit_to_string(wgsl))?;
+        if !module.overrides.is_empty() {
+            let (resolved, validated) = naga::back::pipeline_constants::process_overrides(
+                &module,
+                &info,
+                None,
+                &Default::default(),
+            )
+            .map_err(|e| e.to_string())?;
+            return Self::reflect(wgsl, resolved.into_owned(), validated.into_owned());
+        }
+        Self::reflect(wgsl, module, info)
+    }
+    pub(crate) fn reflect(wgsl: &str, module: Module, info: ModuleInfo) -> Result<Self, String> {
         let mut layout = Layouter::default();
         layout.update(module.to_ctx()).map_err(|e| e.to_string())?;
         let mut entries = Vec::with_capacity(module.entry_points.len());
@@ -126,6 +134,7 @@ impl Shader {
         let key = exact_gpu_manifest::shader_text_key(wgsl);
         let reflection = ShaderReflection { key, entries };
         Ok(Self {
+            constants: Vec::new(),
             module,
             info,
             reflection,

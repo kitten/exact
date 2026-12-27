@@ -158,6 +158,7 @@ pub(super) fn translate(
         } else {
             msl
         };
+        let msl = crate::specialize::metal(shader, index, msl)?;
         crate::inspect::metal(shader, index, &msl)?;
         stages.push(stage);
         sources.push(msl);
