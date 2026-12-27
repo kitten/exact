@@ -847,6 +847,7 @@ impl MetalDevice {
                 | Command::WriteTextureMip(..)
                 | Command::ReadTexture { .. }
                 | Command::CopyBlocks { .. }
+                | Command::CopyBlockRegion { .. }
                 | Command::CopyTexture { .. } => {
                     scan.has_gpu_work = true;
                 }

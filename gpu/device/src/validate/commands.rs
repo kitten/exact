@@ -225,6 +225,22 @@ impl<'a> Validator<'a> {
         mip: u32,
     ) -> Result<(), String> {
         let data = arena(self.frame, bytes)?;
+        let d = self.write_region(h, region, layer, mip)?;
+        let row = d.format.row_bytes(region.width);
+        let rows = u64::from(d.format.block_rows(region.height));
+        require(
+            pitch as u64 >= row && data.len() as u64 >= (pitch as u64) * (rows - 1) + row,
+            "texture byte layout; fix: supply complete rows",
+        )
+    }
+
+    pub(super) fn write_region(
+        &self,
+        h: &Handle<Texture>,
+        region: &Rect,
+        layer: u32,
+        mip: u32,
+    ) -> Result<&TextureDesc, String> {
         let (d, levels) = self.table.texture_levels(h)?;
         require(
             mip < levels,
@@ -257,12 +273,7 @@ impl<'a> Validator<'a> {
                 "compressed texture write alignment; fix: align region origin and interior extent to block size",
             )?;
         }
-        let row = d.format.row_bytes(region.width);
-        let rows = u64::from(d.format.block_rows(region.height));
-        require(
-            pitch as u64 >= row && data.len() as u64 >= (pitch as u64) * (rows - 1) + row,
-            "texture byte layout; fix: supply complete rows",
-        )
+        Ok(d)
     }
 
     pub(super) fn begin_render_pass<V: Validation>(

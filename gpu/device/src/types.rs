@@ -450,7 +450,9 @@ variants!(
     MultiDrawIndexedIndirectCount(buffer:Handle<Buffer>, offset:u64, count:Handle<Buffer>, count_offset:u64, max_count:u32)=42,
     // Packed 16-byte records, GPU u32 count clamped to max_count.
     #[native_only = "wasm32"]
-    MultiDrawIndirectCount(buffer:Handle<Buffer>, offset:u64, count:Handle<Buffer>, count_offset:u64, max_count:u32)=43
+    MultiDrawIndirectCount(buffer:Handle<Buffer>, offset:u64, count:Handle<Buffer>, count_offset:u64, max_count:u32)=43,
+    // GPU block rows. Region coordinates are texels in the selected mip.
+    CopyBlockRegion {source:Handle<Buffer>, offset:u64, bytes_per_row:u32, target:Handle<Texture>, region:Rect, layer:u32, mip:u32}=44
 });
 record!(Frame { commands:Vec<Command>, bytes:Vec<u8> });
 macro_rules! copies { ($($t:ty),*) => { $(impl Copy for $t {})* }; }
