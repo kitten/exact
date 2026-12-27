@@ -74,8 +74,7 @@ impl<'a> Recording<'a> {
                         if texture.raw.allocated().reused {
                             encoder.acquire_alias();
                         }
-                        self.access
-                            .initialize_image(h.index, texture, TRANSFER_WRITE);
+                        self.access.initialize_image(h.index, texture);
                         self.access.flush(encoder, count);
                         if texture.desc.format.is_compressed() {
                             self.zero_compressed_image(encoder, texture, belt, count)

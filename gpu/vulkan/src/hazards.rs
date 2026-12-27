@@ -1,4 +1,6 @@
 //! Submission-local changes to the image and buffer access records (LLP 1187 D2).
+mod initial;
+
 use crate::ranges::Ranges;
 use crate::{Counters, ffi, resources::Texture};
 use ash::vk;
@@ -170,21 +172,25 @@ impl<'a> Accesses<'a> {
         }
     }
 
-    pub fn initialize_image(&mut self, id: u32, texture: &Texture, scope: Scope) {
+    pub fn initialize_image(&mut self, id: u32, texture: &Texture) {
         let range = texture.range(0, texture.levels, 0, texture.desc.array_layers());
+        let reused = texture.raw.allocated().reused;
         for (mip, layer) in subresources(range) {
-            self.changes
-                .images
-                .insert((id, mip, layer), State::default());
+            let barrier = initial::initial_transition(
+                texture.raw.raw(),
+                texture.range(mip, 1, layer, 1),
+                reused,
+            );
+            self.changes.images.insert(
+                (id, mip, layer),
+                State {
+                    layout: barrier.new_layout,
+                    write: Scope(barrier.dst_stage_mask, barrier.dst_access_mask),
+                    ..State::default()
+                },
+            );
+            self.images.push(barrier);
         }
-        self.image(
-            id,
-            texture,
-            range,
-            Layout::TRANSFER_DST_OPTIMAL,
-            scope,
-            true,
-        );
     }
 
     pub fn swap_image(
