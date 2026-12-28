@@ -166,3 +166,23 @@ fn invalid_binding_selections_and_base_ranges_are_refused() {
     assert!(OffsetPlan::new(h(0), vec![valid.clone()], &[slot(2), slot(2)]).is_err());
     assert!(OffsetPlan::new(h(0), vec![valid.clone(), valid], &[slot(2)]).is_err());
 }
+
+#[test]
+fn discarding_a_frame_keeps_older_groups_and_recreates_its_new_groups() {
+    let mut plan = OffsetPlan::new(h(0), vec![buffer(2, 0, 256)], &[slot(2)]).unwrap();
+    let mut commands = vec![];
+    let mut next = h(5);
+    let live = plan.prepare(&[0], &mut next, &mut commands).unwrap();
+    let checkpoint = next;
+    plan.prepare(&[256], &mut next, &mut commands).unwrap();
+    commands.clear();
+    assert!(plan.discard_from(Handle::new(0, 8)).is_err());
+    plan.discard_from(checkpoint).unwrap();
+    assert_eq!(plan.prepare(&[0], &mut next, &mut commands).unwrap(), live);
+    assert!(commands.is_empty());
+    assert_eq!(
+        plan.prepare(&[256], &mut next, &mut commands).unwrap(),
+        h(7)
+    );
+    assert_eq!(commands.len(), 1);
+}

@@ -5,6 +5,7 @@ use exact_gpu_device::*;
 /// A flat index over N four-view bindings. Use only when the Metal or Vulkan
 /// device reports `supports_texture_heap()`. Budget one Metal argument buffer
 /// or four Vulkan sampled images per binding, alongside other stage resources.
+/// Declare reads for every texture in all N bindings, including unselected views.
 #[derive(Clone, Copy, Debug)]
 pub struct TextureHeap<const N: usize> {
     group: u32,

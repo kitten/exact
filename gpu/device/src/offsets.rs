@@ -11,8 +11,9 @@ pub struct OffsetBinding {
 
 /// One layout and its immutable base bindings in one device generation.
 /// Keep the resources alive until retirement. Rebuild after device loss.
-/// If a frame containing creations is refused or discarded, retry it before
-/// reusing the plan, since the cache tracks recorded commands.
+/// Use a bounded set of tuples. Every distinct tuple retains a group until
+/// retirement. Buffer alias rules still apply across disjoint writable slices.
+/// If a frame is refused or discarded, retry it or call [Self::discard_from].
 pub struct OffsetPlan {
     layout: Handle<BindGroupLayout>,
     entries: Vec<Binding>,
@@ -121,6 +122,18 @@ impl OffsetPlan {
         commands.push(Command::CreateBindGroup(group, self.layout, entries));
         self.groups.insert(offsets.to_vec(), group);
         Ok(group)
+    }
+
+    /// Forget creations in a discarded suffix of the recording. Pass the
+    /// monotonic group allocator's value saved before recording that suffix.
+    /// Discard the corresponding commands too. Never roll back a committed
+    /// creation, which must instead be destroyed by [Self::retire].
+    pub fn discard_from(&mut self, first: Handle<BindGroup>) -> Result<(), String> {
+        if first.generation != self.layout.generation {
+            return Err("discard groups from the same device generation".into());
+        }
+        self.groups.retain(|_, group| group.index < first.index);
+        Ok(())
     }
 
     /// Record once after the final pass that uses these groups.
