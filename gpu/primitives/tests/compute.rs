@@ -105,6 +105,125 @@ mod native {
         device
     }
 
+    #[test]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        ignore = "requires Vulkan and SPIRV-Tools 2025.1"
+    )]
+    fn portable_table_reads_nonuniform_slots_and_defaults_to_zero() {
+        use Command::*;
+        let table = TextureTable::new(0, [3, 7, 4, 8, 2]).unwrap();
+        let source = table.wgsl()
+            + r#"
+@group(0) @binding(0) var<storage,read_write> result: array<u32>;
+@compute @workgroup_size(6)
+fn run(@builtin(local_invocation_index) i: u32) {
+    result[i] = u32(round(exact_load_0_3(i, vec2i(0), 0, 0).r * 255.0));
+}"#;
+        let mut device = open(&source, Capabilities::default());
+        let generation = device.generation();
+        let h = Handle::new(0, generation);
+        let mut frame = Frame {
+            commands: vec![],
+            bytes: b"run".to_vec(),
+        };
+        let views = std::array::from_fn(|i| Handle::new(i as u32, generation));
+        for (i, view) in views.iter().enumerate() {
+            let offset = frame.bytes.len() as u32;
+            frame.bytes.extend([i as u8 + 1, 0, 0, 255]);
+            let tex = Handle::new(i as u32, generation);
+            frame.commands.extend([
+                CreateTexture(
+                    tex,
+                    TextureDesc {
+                        size: Size {
+                            width: 1,
+                            height: 1,
+                        },
+                        layers: 1,
+                        samples: SampleCount::One,
+                        format: Format::Rgba8Unorm,
+                        usage: TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING,
+                    },
+                ),
+                WriteTexture(
+                    tex,
+                    Rect {
+                        x: 0,
+                        y: 0,
+                        width: 1,
+                        height: 1,
+                    },
+                    ByteRange { offset, length: 4 },
+                    4,
+                    0,
+                ),
+                CreateTextureView(*view, tex),
+            ]);
+        }
+        let mut layouts = table.layout(Stages::Compute).to_vec();
+        let mut entries = table.bindings(views).to_vec();
+        layouts.push(BindingLayout {
+            binding: 0,
+            kind: BindingKind::StorageReadWrite,
+            visibility: Stages::Compute,
+        });
+        entries.push(Binding {
+            binding: 0,
+            resource: BindingResource::Buffer(h, 0, 24),
+        });
+        let shader = Handle::new(0, generation);
+        let layout = Handle::new(0, generation);
+        let group = Handle::new(0, generation);
+        let pipeline = Handle::new(0, generation);
+        let pl = Handle::new(0, generation);
+        frame.commands.extend([
+            CreateBuffer(
+                h,
+                BufferDesc {
+                    size: 24,
+                    usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+                },
+            ),
+            CreateBakedShaderModule(
+                shader,
+                shader_key(&source).unwrap(),
+                Capabilities::default(),
+            ),
+            CreateBindGroupLayout(layout, layouts),
+            CreateBindGroup(group, layout, entries),
+            CreatePipelineLayout(pl, vec![layout]),
+            CreateComputePipeline(
+                pipeline,
+                ComputePipelineDesc {
+                    shader,
+                    layout: pl,
+                    entry: ByteRange {
+                        offset: 0,
+                        length: 3,
+                    },
+                },
+            ),
+            BeginComputePass(ComputePassDesc {
+                pass: 1,
+                reads: views.to_vec(),
+                writes: vec![],
+            }),
+            SetComputePipeline(pipeline),
+            SetComputeBindGroup(0, group),
+            DispatchWorkgroups(1, 1, 1),
+            EndComputePass,
+            ReadBuffer {
+                buffer: h,
+                offset: 0,
+                size: 24,
+                into: 0,
+            },
+        ]);
+        device.submit(SubmissionId(1), &frame);
+        await_results(&mut device, vec![Some(vec![1, 2, 3, 4, 5, 0])]);
+    }
+
     fn check(cases: Vec<(Plan, Vec<u32>, Vec<u32>)>, caps: Capabilities) {
         let source = cases[0].0.kernel().wgsl();
         let mut device = open(source, caps);
@@ -176,6 +295,10 @@ mod native {
             expected.push(Some(result));
         }
         device.submit(SubmissionId(1), &frame);
+        await_results(&mut device, expected);
+    }
+
+    fn await_results(device: &mut impl Device, mut expected: Vec<Option<Vec<u32>>>) {
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut committed = false;
         while !committed || expected.iter().any(Option::is_some) {

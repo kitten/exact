@@ -498,6 +498,17 @@ impl<M: Mode> GraphicsQueue<M> {
         }
     }
 
+    /// Whether a native four-view texture heap can use nonuniform indexing.
+    pub fn supports_texture_heap(&self) -> bool {
+        self.cx.sampled_indexing
+    }
+
+    /// Whether compute shaders may write R8Unorm and Rg16Float images.
+    /// Image creation still checks the actual format and usage combination.
+    pub fn supports_extended_storage_formats(&self) -> bool {
+        self.cx.extended_storage
+    }
+
     /// Plan storage bindings before recording a frame. Recheck after recovery.
     pub fn storage_limits(&self) -> crate::StorageLimits {
         crate::StorageLimits::new(&self.cx.properties.limits, self.cx.max_buffer_size)
