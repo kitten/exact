@@ -895,7 +895,33 @@ fn atlas_evicts_and_zeroes_remapped_tiles() {
     assert!(d.set_atlas_tiles(h, &[a, b]).is_err());
     commit(&mut d, 1, &write);
     assert_eq!(atlas_pixel(&mut d, h, 2), [99; 4]);
-    d.set_atlas_tiles(h, &[b]).unwrap();
+    d.update_atlas_tiles(
+        h,
+        AtlasUpdate::Delta {
+            remove: &[a],
+            add: &[a],
+        },
+    )
+    .unwrap();
+    assert_eq!(atlas_pixel(&mut d, h, 4), [99; 4]);
+    assert!(
+        d.update_atlas_tiles(
+            h,
+            AtlasUpdate::Delta {
+                remove: &[],
+                add: &[b]
+            }
+        )
+        .is_err()
+    );
+    d.update_atlas_tiles(
+        h,
+        AtlasUpdate::Delta {
+            remove: &[a],
+            add: &[b],
+        },
+    )
+    .unwrap();
     assert!(d.prepare(write).is_err());
     d.set_atlas_tiles(h, &[a]).unwrap();
     assert_eq!(atlas_pixel(&mut d, h, 3), [0; 4]);

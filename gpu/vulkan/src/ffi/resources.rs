@@ -103,12 +103,18 @@ impl Drop for Memory {
     }
 }
 
+pub(crate) struct SparseDepth {
+    pub pages: RefCell<crate::sparse::Pages>,
+    unmapped: Owned<vk::Semaphore>,
+    bound: Owned<vk::Fence>,
+}
+
 pub(crate) struct Image {
     handle: Owned<vk::Image>,
     memory: Rc<Memory>,
     shareable: Option<vk::MemoryRequirements>,
     pub reused: bool,
-    pub pages: Option<Box<RefCell<crate::sparse::Pages>>>,
+    pub pages: Option<Box<SparseDepth>>,
 }
 
 impl Image {

@@ -48,9 +48,10 @@ fn sparse_depth_reuses_only_evicted_slots_and_rejects_opaque_bindings() {
     assert!(pages(2, &[depth.image_mip_tail_first_lod(0)]).is_none());
     assert!(pages(3, &[depth]).is_none());
     let [a, b, c] = [0, 1, 2].map(|x| AtlasTile { x, y: 0 });
-    let first = pages(2, &[depth]).unwrap().replace(&[a, b]).unwrap();
-    assert!(first.replace(&[a, b, c]).is_err());
-    let next = first.replace(&[b, c, c]).unwrap();
+    let initial = pages(2, &[depth]).unwrap();
+    let first = initial.replace(initial.state.with_tiles(&[a, b]).unwrap());
+    assert!(first.state.with_tiles(&[a, b, c]).is_err());
+    let next = first.replace(first.state.with_delta(&[a], &[c, c]).unwrap());
     let removed = first.binds_except(&next);
     let added = next.binds_except(&first);
     assert_eq!((removed.len(), added.len()), (1, 1));
@@ -62,7 +63,7 @@ fn sparse_depth_reuses_only_evicted_slots_and_rejects_opaque_bindings() {
         vk::ImageAspectFlags::DEPTH
     );
     assert_eq!(added[0].memory_offset, removed[0].memory_offset);
-    let empty = next.replace(&[]).unwrap();
+    let empty = next.replace(next.state.with_tiles(&[]).unwrap());
     let all = next.binds_except(&empty);
     assert_eq!(all[0].memory_offset, 65536);
     assert_eq!(all[1].memory_offset, 0);
@@ -98,4 +99,51 @@ fn depth_tile_geometry_needs_one_nonempty_depth_aspect() {
         sparse::tile_size(&[depth.image_granularity(tile.depth(2))]),
         None
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "requires a Vulkan adapter"]
+fn bind_swap_and_evict_depth_pages() {
+    use exact_gpu_device::{AtlasUpdate, Capabilities, Handle};
+    use exact_gpu_vulkan::VulkanDevice;
+    let mut device = if std::env::var_os("EXACT_VULKAN_VALIDATION").is_some() {
+        VulkanDevice::with_validation(Capabilities::default())
+    } else {
+        VulkanDevice::new(Capabilities::default())
+    }
+    .unwrap();
+    let Some(tile) = device.depth_atlas_tile_size() else {
+        eprintln!("sparse depth unavailable");
+        return;
+    };
+    let size = Size {
+        width: tile.width * 4,
+        height: tile.height * 4,
+    };
+    let handle = Handle::new(0, 1);
+    if device
+        .create_depth_atlas(handle, size, 1)
+        .unwrap()
+        .is_none()
+    {
+        eprintln!("dense atlas fallback");
+        return;
+    }
+    let [a, b] = [0, 1].map(|x| AtlasTile { x, y: 0 });
+    device.set_atlas_tiles(handle, &[a]).unwrap();
+    for (from, to) in [(a, b), (b, a)] {
+        device
+            .update_atlas_tiles(
+                handle,
+                AtlasUpdate::Delta {
+                    remove: &[from],
+                    add: &[to],
+                },
+            )
+            .unwrap();
+    }
+    device.set_atlas_tiles(handle, &[]).unwrap();
+    assert!(device.take_validation_messages().is_empty());
+    eprintln!("sparse depth swap completed");
 }
