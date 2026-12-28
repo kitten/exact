@@ -84,6 +84,7 @@ type Obj<T> = Retained<ProtocolObject<T>>;
 type Encoder = ProtocolObject<dyn MTLRenderCommandEncoder>;
 /// Each registered entry with one library for each of its stages, in the stages' order.
 struct StageLibraries {
+    compute: BTreeMap<usize, compute::Pipeline>,
     raw: Vec<Obj<dyn MTLLibrary>>,
     constants: PipelineConstants,
 }
@@ -434,6 +435,7 @@ impl MetalDevice {
                     v,
                     StageLibraries {
                         raw: libraries,
+                        compute: BTreeMap::new(),
                         constants: constants.clone(),
                     },
                 ));
