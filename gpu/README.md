@@ -263,5 +263,8 @@ Register mesh and tile replacements before pipeline creation with
 The first keyed registration clears global entry-name matches. A global
 setter replaces all keyed registrations of its kind. A mesh replacement
 specifies both the draw key and the key of the compute producer.
+Indirect mesh draws require Apple9 or later. Earlier families keep the
+portable producer and draw. Sparse depth uses an automatically backed heap
+and requires Apple8 or later. Sparse color requires Apple6 or later.
 Use `depth_atlas_tile_size()` before sizing a depth atlas budget and handle
 the dense fallback when creating the atlas.

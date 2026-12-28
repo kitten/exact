@@ -11,7 +11,9 @@ pub(crate) fn atlas_tile_size(
     clear_bytes: usize,
 ) -> Option<Size> {
     let family = if format == Format::Depth32Float {
-        MTLGPUFamily::Apple7
+        // Apple7 supports placement-backed depth on some devices. This
+        // allocator uses automatic backing through MTLHeapType::Sparse.
+        MTLGPUFamily::Apple8
     } else {
         MTLGPUFamily::Apple6
     };
