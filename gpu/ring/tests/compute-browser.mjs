@@ -43,6 +43,7 @@ try {
 
     const optional = [
       'shader-f16',
+      'texture-formats-tier1',
       'texture-compression-astc',
       'texture-compression-bc',
       'texture-compression-etc2',
@@ -251,6 +252,49 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3<u32>) {
       check(rb2 && followReplies.some(r => r.body.name === 'Committed'), 'valid follow-up after refusal must commit');
       const dv2 = new DataView(rb2.body.bytes.buffer, rb2.body.bytes.byteOffset, 8);
       check(dv2.getUint32(0, true) === 300 && dv2.getUint32(4, true) === 448, 'follow-up slice readback mismatch');
+
+      if (raw.features.has('texture-formats-tier1')) {
+        const commands = ['R8Unorm', 'Rg16Float'].flatMap((name, i) => [
+          { name: 'CreateTexture', handle: h(20 + i), desc: { size: { width: 4, height: 4 }, format: { name }, usage: 32, samples: { name: 'One' }, layers: 0 } },
+          { name: 'CreateTextureView', handle: h(20 + i), texture: h(20 + i) },
+          { name: 'CreateBindGroupLayout', handle: h(20 + i), entries: [
+            { binding: 0, visibility: { name: 'Compute' }, kind: { name: 'StorageTextureWrite' + name } },
+          ] },
+          { name: 'CreateBindGroup', handle: h(20 + i), layout: h(20 + i), entries: [
+            { binding: 0, resource: { name: 'Texture', view: h(20 + i) } },
+          ] },
+        ]);
+        device.submit_bytes(4n, encodeFrame({ commands, bytes: new Uint8Array() }));
+        const result = await drain(device);
+        check(result.some(r => r.body.name === 'Committed'), () => show(result));
+      }
+
+      if (raw.features.has('texture-compression-bc')) {
+        // The ring's public readback only accepts uncompressed textures. Inspect the raw block bytes.
+        let texture;
+        const create = raw.createTexture.bind(raw);
+        raw.createTexture = desc => (texture = create(desc));
+        const bytes = Uint8Array.from({ length: 512 }, (_, i) => i * 13 + 7);
+        const source = h(22), target = h(23);
+        device.submit_bytes(5n, encodeFrame({ commands: [
+          { name: 'CreateBuffer', handle: source, desc: { size: 512n, usage: 3 } },
+          { name: 'WriteBuffer', buffer: source, offset: 0n, bytes: { offset: 0, length: bytes.length } },
+          { name: 'CreateTexture', handle: target, desc: { size: { width: 128, height: 8 }, format: { name: 'Bc4RUnorm' }, usage: 3, samples: { name: 'One' }, layers: 0 } },
+          { name: 'CopyBlocks', source, target },
+          { name: 'CopyBlockRegion', source, target, offset: 32n, bytes_per_row: 256, region: { x: 4, y: 4, width: 4, height: 4 }, layer: 0, mip: 0 },
+        ], bytes }));
+        const result = await drain(device);
+        raw.createTexture = create;
+        check(result.some(r => r.body.name === 'Committed'), () => show(result));
+        const readback = raw.createBuffer({ size: bytes.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const encoder = raw.createCommandEncoder();
+        encoder.copyTextureToBuffer({ texture }, { buffer: readback, bytesPerRow: 256 }, { width: 128, height: 8 });
+        raw.queue.submit([encoder.finish()]);
+        await readback.mapAsync(GPUMapMode.READ);
+        bytes.copyWithin(264, 32, 40);
+        check(new Uint8Array(readback.getMappedRange()).every((b, i) => b === bytes[i]), 'BC4 patch or surrounding blocks changed');
+        readback.destroy();
+      }
     } finally {
       device.free();
     }

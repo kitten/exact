@@ -71,6 +71,7 @@ pub struct WgpuDevice {
     raw: wgpu::Device,
     queue: wgpu::Queue,
     adapter: wgpu::AdapterInfo,
+    extended_storage: [bool; 2],
     table: ResourceTable,
     #[cfg(not(target_arch = "wasm32"))]
     shader_sources: Option<BTreeMap<ShaderKey, String>>,
@@ -138,6 +139,16 @@ impl WgpuDevice {
     pub async fn new(requested: Capabilities) -> Result<Self, String> {
         Self::on(wgpu::Instance::default(), None, requested, false).await
     }
+    /// Query before selecting the shader and its matching storage texture.
+    pub fn supports_storage_write(&self, format: Format) -> bool {
+        match format {
+            Format::R8Unorm => self.extended_storage[0],
+            Format::Rg16Float => self.extended_storage[1],
+            Format::Rgba8Unorm | Format::Rgba16Float | Format::R32Uint | Format::R32Float => true,
+            _ => false,
+        }
+    }
+
     /// Opens the offscreen comparison executor with the experimental wire choices enabled.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn new_native_comparison(requested: Capabilities) -> Result<Self, String> {
@@ -165,6 +176,32 @@ impl WgpuDevice {
         };
         #[cfg(target_arch = "wasm32")]
         let features = convert::features(requested, adapter.features())?;
+        // wgpu's browser backend cannot request tier-one texture formats yet.
+        #[cfg(target_arch = "wasm32")]
+        let extended_storage = [false; 2];
+        #[cfg(not(target_arch = "wasm32"))]
+        let (features, extended_storage) = {
+            let extra = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+            let supported = [Format::R8Unorm, Format::Rg16Float].map(|format| {
+                if !adapter.features().contains(extra) {
+                    return false;
+                }
+                let info = adapter.get_texture_format_features(convert::format(format));
+                info.allowed_usages
+                    .contains(wgpu::TextureUsages::STORAGE_BINDING)
+                    && info
+                        .flags
+                        .contains(wgpu::TextureFormatFeatureFlags::STORAGE_WRITE_ONLY)
+            });
+            (
+                if supported.contains(&true) {
+                    features | extra
+                } else {
+                    features
+                },
+                supported,
+            )
+        };
         let (raw, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 required_features: features,
@@ -193,6 +230,7 @@ impl WgpuDevice {
             raw,
             queue,
             adapter: adapter.get_info(),
+            extended_storage,
             table: ResourceTable::new(1, requested),
             #[cfg(not(target_arch = "wasm32"))]
             shader_sources: _native_comparison.then(BTreeMap::new),

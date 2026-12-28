@@ -650,7 +650,6 @@ impl<'a> Validator<'a> {
                 self.pass_extent = None;
                 self.pass_reads.clear();
             }
-            #[cfg(not(target_arch = "wasm32"))]
             CopyBlockRegion {
                 source,
                 offset,
@@ -681,7 +680,8 @@ impl<'a> Validator<'a> {
                 require(
                     d.usage.contains(TextureUsage::COPY_DST)
                         && d.format.is_compressed()
-                        && d.layers == 1
+                        && d.shape() != TextureShape::Volume
+                        && d.array_layers() == 1
                         && d.samples == SampleCount::One
                         && row.is_multiple_of(256),
                     "block copies require a single-layer compressed destination and aligned rows",

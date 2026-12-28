@@ -464,7 +464,6 @@ variants!(
     #[native_only = "wasm32"]
     MultiDrawIndirectCount(buffer:Handle<Buffer>, offset:u64, count:Handle<Buffer>, count_offset:u64, max_count:u32)=43,
     // GPU block rows. Region coordinates are texels in the selected mip.
-    #[native_only = "wasm32"]
     CopyBlockRegion {source:Handle<Buffer>, offset:u64, bytes_per_row:u32, target:Handle<Texture>, region:Rect, layer:u32, mip:u32}=44
 });
 record!(Frame { commands:Vec<Command>, bytes:Vec<u8> });
