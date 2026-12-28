@@ -688,6 +688,7 @@ const PIPELINE_BATCH: usize = 8;
 /// A pipeline's create record as plain data of its own, which any thread assembles and
 /// compiles: it borrows nothing of the frame or the device.
 struct Prepared {
+    coarse: bool,
     constants: Option<Arc<Specialization>>,
     desc: PipelineDesc,
     stages: Vec<(vk::ShaderStageFlags, vk::ShaderModule, CString)>,
@@ -761,6 +762,7 @@ impl Prepared {
         #[cfg(all(test, feature = "corpus"))]
         let fresh = probe::words(&stages, shader);
         let prepared = Self {
+            coarse: false,
             constants: shader.constants.clone(),
             desc: desc.clone(),
             stages,
@@ -930,6 +932,17 @@ impl Prepared {
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
             .layout(self.layout);
+        let mut rate = vk::PipelineFragmentShadingRateStateCreateInfoKHR::default()
+            .fragment_size(vk::Extent2D {
+                width: 2,
+                height: 2,
+            })
+            .combiner_ops([vk::FragmentShadingRateCombinerOpKHR::KEEP; 2]);
+        let info = if self.coarse {
+            info.push_next(&mut rate)
+        } else {
+            info
+        };
         let info = if let Some(pass) = self.pass {
             info.render_pass(pass)
         } else {
@@ -1132,7 +1145,12 @@ impl<M: Mode> GraphicsQueue<M> {
                         .map_err(ffi::Error::from);
                     let prepared = pass.and_then(|pass| {
                         let shader = r.shader(d.shader.index);
-                        Prepared::new(frame, d, shader, layout.raw.raw, pass, feedback)
+                        let (mut job, minimums) =
+                            Prepared::new(frame, d, shader, layout.raw.raw, pass, feedback)?;
+                        let entry = cx.rate_entry();
+                        job.coarse =
+                            crate::rate::pipeline(cv::samples(d.samples), &job.stages, entry);
+                        Ok((job, minimums))
                     });
                     match prepared {
                         Ok((job, minimums)) => pending.push(Pending {
