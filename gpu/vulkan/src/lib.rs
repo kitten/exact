@@ -55,9 +55,11 @@ mod ranges;
 mod rate;
 mod visibility;
 pub use visibility::VisibilityReduction;
+mod atlas;
 mod render;
 mod resources;
 mod slots;
+mod sparse;
 mod thread_join;
 mod timestamps;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
