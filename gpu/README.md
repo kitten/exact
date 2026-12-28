@@ -232,3 +232,18 @@ grid producer with their respective shader keys. The native storage group
 still needs a distinct layout because descriptor sets precede pipeline
 selection. The replacement producer must preserve the portable workgroup
 size. The application supplies trusted modules and valid grid bounds.
+
+### Metal scheduling and pipeline keys
+
+Use `set_async_compute_passes(&[pass_id])` to nominate a pass even if
+several passes use the same kernel. An empty slice restores serial execution.
+This replaces any entry-based selection. Resource conflicts can still force a
+join. Compare `submission_metrics` for the same frame under both policies.
+
+Register mesh and tile replacements before pipeline creation with
+`set_mesh_programs_for_shader` and `set_tile_programs_for_shader`.
+The first keyed registration clears global entry-name matches. A global
+setter replaces all keyed registrations of its kind. A mesh replacement
+specifies both the draw key and the key of the compute producer.
+Use `depth_atlas_tile_size()` before sizing a depth atlas budget and handle
+the dense fallback when creating the atlas.

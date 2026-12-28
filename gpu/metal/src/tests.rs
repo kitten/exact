@@ -998,14 +998,18 @@ fn depth_atlas_renders_samples_and_evicts() {
         width: 512,
         height: 512,
     };
+    let predicted = d.depth_atlas_tile_size();
+    assert_eq!(d.counters().allocations, 0);
     let dense = Handle::new(8, 1);
     assert_eq!(d.create_depth_atlas(dense, size, 0).unwrap(), None);
     assert_eq!(atlas_pixel(&mut d, dense, 0), [0; 4]);
     let tile = objc2::rc::autoreleasepool(|_| d.create_depth_atlas(h, size, 1)).unwrap();
     let Some(tile) = tile else {
-        assert!(!d.raw.supportsFamily(MTLGPUFamily::Apple6) || cfg!(target_env = "sim"));
+        assert!(!d.raw.supportsFamily(MTLGPUFamily::Apple7) || cfg!(target_env = "sim"));
+        assert_eq!(predicted, None);
         return;
     };
+    assert_eq!(predicted, Some(tile));
     let Object::Texture(t) = &d.resources[&(Kind::Texture as u32, h.index)] else {
         unreachable!()
     };

@@ -384,17 +384,18 @@ impl MetalDevice {
                                 #[cfg(target_os = "macos")]
                                 {
                                     let vertex = arena(frame, d.vertex_entry)?;
-                                    prepared.mesh = self
-                                        .mesh_programs
-                                        .iter()
-                                        .find(|p| p.vertex.as_bytes() == vertex);
+                                    prepared.mesh = self.mesh_programs.draw(key.0, vertex);
                                     if prepared.mesh.is_some() {
                                         return Ok(prepared);
                                     }
                                 }
                                 prepared.tile = tile::TilePipeline::prepare(
                                     &self.raw,
-                                    self.tile_programs,
+                                    self.tile_programs
+                                        .get(&Some(key.0))
+                                        .or_else(|| self.tile_programs.get(&None))
+                                        .copied()
+                                        .unwrap_or_default(),
                                     frame,
                                     d,
                                     &mut self.count,

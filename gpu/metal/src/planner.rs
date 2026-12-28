@@ -89,7 +89,22 @@ impl Access {
     }
 }
 
-pub(super) fn eligible(body: &[Command], r: &Resources, select: fn(&str) -> bool) -> bool {
+#[derive(Clone)]
+pub(super) enum Selection {
+    Entries(fn(&str) -> bool),
+    Passes(std::collections::BTreeSet<u32>),
+}
+
+pub(super) fn eligible(pass: u32, body: &[Command], r: &Resources, policy: &Selection) -> bool {
+    let select = match policy {
+        Selection::Passes(ids) => {
+            return ids.contains(&pass)
+                && body
+                    .iter()
+                    .any(|c| matches!(c, Command::SetComputePipeline(_)));
+        }
+        Selection::Entries(select) => select,
+    };
     let mut selected = false;
     for cmd in body {
         if let Command::SetComputePipeline(h) = cmd {
@@ -174,14 +189,14 @@ pub(super) fn batch_end(
     commands: &[Command],
     mut end: usize,
     r: &Resources,
-    select: Option<fn(&str) -> bool>,
+    select: Option<&Selection>,
 ) -> usize {
-    while let [Command::BeginComputePass(_), tail @ ..] = &commands[end + 1..] {
+    while let [Command::BeginComputePass(pass), tail @ ..] = &commands[end + 1..] {
         let next = tail
             .iter()
             .position(|c| matches!(c, Command::EndComputePass))
             .expect("validated compute pass");
-        if select.is_some_and(|f| eligible(&tail[..next], r, f)) {
+        if select.is_some_and(|f| eligible(pass.pass, &tail[..next], r, f)) {
             break;
         }
         end += next + 2;

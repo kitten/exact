@@ -180,10 +180,10 @@ pub struct MetalDevice {
     raw: Obj<dyn MTLDevice>,
     adapter: AdapterIdentity,
     queue: Obj<dyn MTLCommandQueue>,
-    async_compute: Option<fn(&str) -> bool>,
+    async_compute: Option<planner::Selection>,
     rate_maps: BTreeMap<u32, rate::RateMap>,
-    tile_programs: &'static [TileProgram],
-    mesh_programs: &'static [MeshProgram],
+    tile_programs: BTreeMap<Option<ShaderKey>, &'static [TileProgram]>,
+    mesh_programs: mesh::Programs,
     completion: Option<fn(SubmissionId, u64)>,
     auxiliary_queue: Option<Obj<dyn MTLCommandQueue>>,
     event: Obj<dyn MTLSharedEvent>,
@@ -309,8 +309,8 @@ impl MetalDevice {
                 auxiliary_queue: None,
                 async_compute: None,
                 rate_maps: BTreeMap::new(),
-                tile_programs: &[],
-                mesh_programs: &[],
+                tile_programs: BTreeMap::new(),
+                mesh_programs: mesh::Programs::default(),
                 completion: None,
                 raw,
                 adapter,
@@ -489,8 +489,21 @@ impl MetalDevice {
     /// Nominate compute entries for overlap. The planner checks all pipelines
     /// in a pass and joins before the first conflicting use. None selects one queue.
     pub fn set_async_compute(&mut self, select: Option<fn(&str) -> bool>) {
-        self.async_compute = select;
-        self.auxiliary_queue = select.and_then(|_| self.raw.newCommandQueue());
+        self.select_compute(select.map(planner::Selection::Entries));
+    }
+
+    /// Nominate pass IDs for overlap, replacing the previous selection.
+    /// The planner still checks physical dependencies. An empty slice disables overlap.
+    pub fn set_async_compute_passes(&mut self, passes: &[u32]) {
+        self.select_compute(
+            (!passes.is_empty())
+                .then(|| planner::Selection::Passes(passes.iter().copied().collect())),
+        );
+    }
+
+    fn select_compute(&mut self, selection: Option<planner::Selection>) {
+        self.auxiliary_queue = selection.as_ref().and_then(|_| self.raw.newCommandQueue());
+        self.async_compute = selection;
     }
 
     /// Wait for final timestamps at retirement and report each duration in nanoseconds.
@@ -660,10 +673,11 @@ impl MetalDevice {
                 self.thread.clone(),
                 self.thread.host.then(|| self.raw.clone()),
             )?;
-            next.set_async_compute(self.async_compute);
+            next.select_compute(self.async_compute.clone());
             next.restore_rate_maps(self)?;
-            next.tile_programs = self.tile_programs;
-            next.mesh_programs = self.mesh_programs;
+            next.restore_tile_programs(self)?;
+            #[cfg(target_os = "macos")]
+            next.restore_mesh_programs(self)?;
             next.completion = self.completion;
             next.measure_elapsed = self.measure_elapsed;
             for (v, libraries) in self.shaders.values() {
@@ -1371,7 +1385,11 @@ fn probe_capabilities(raw: &ProtocolObject<dyn MTLDevice>) -> Capabilities {
     for (caps, available) in [
         (
             Capabilities::MULTI_DRAW_INDIRECT_COUNT,
-            raw.supportsFamily(MTLGPUFamily::Apple9) && !cfg!(target_env = "sim"),
+            // The GPU writes ordinary draws through a Tier 2 command-list ID.
+            // Mesh commands and rendering barriers never enter this list.
+            !cfg!(target_env = "sim")
+                && raw.supportsFamily(MTLGPUFamily::Apple6)
+                && raw.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier2,
         ),
         (
             Capabilities::BASE_INSTANCE | Capabilities::INDIRECT_FIRST_INSTANCE,

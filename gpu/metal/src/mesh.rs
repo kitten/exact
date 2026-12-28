@@ -35,8 +35,83 @@ pub struct MeshProgram {
     pub grid_offset: u64,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct Programs {
+    legacy: &'static [MeshProgram],
+    scoped: BTreeMap<ShaderKey, (ShaderKey, &'static [MeshProgram])>,
+}
+
+impl Programs {
+    #[cfg(target_os = "macos")]
+    pub fn draw(&self, key: ShaderKey, vertex: &[u8]) -> Option<&'static MeshProgram> {
+        self.scoped
+            .get(&key)
+            .map_or(self.legacy, |(_, programs)| *programs)
+            .iter()
+            .find(|p| p.vertex.as_bytes() == vertex)
+    }
+
+    pub fn compute<'a>(&self, key: ShaderKey, name: &'a [u8]) -> &'a [u8] {
+        self.scoped
+            .values()
+            .filter(|(compute, _)| *compute == key)
+            .flat_map(|(_, programs)| programs.iter())
+            .chain(self.legacy)
+            .filter_map(|p| p.compute)
+            .find(|(entry, _)| entry.as_bytes() == name)
+            .map_or(name, |(_, native)| native.as_bytes())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set(
+        &mut self,
+        draw: ShaderKey,
+        compute: ShaderKey,
+        programs: &'static [MeshProgram],
+    ) -> bool {
+        // Two draws may share a producer only if they agree on its replacement.
+        for (&key, &(producer, others)) in &self.scoped {
+            if key != draw
+                && producer == compute
+                && programs
+                    .iter()
+                    .filter_map(|p| p.compute)
+                    .any(|(entry, native)| {
+                        others
+                            .iter()
+                            .filter_map(|p| p.compute)
+                            .any(|(e, n)| e == entry && n != native)
+                    })
+            {
+                return false;
+            }
+        }
+        self.legacy = &[];
+        if programs.is_empty() {
+            self.scoped.remove(&draw);
+        } else {
+            self.scoped.insert(draw, (compute, programs));
+        }
+        true
+    }
+}
+
 #[cfg(target_os = "macos")]
 impl MetalDevice {
+    fn supports_mesh(&self) -> bool {
+        self.raw.supportsFamily(MTLGPUFamily::Apple7)
+    }
+
+    pub(super) fn restore_mesh_programs(&mut self, previous: &Self) -> Result<(), String> {
+        let programs = &previous.mesh_programs;
+        if (!programs.legacy.is_empty() || !programs.scoped.is_empty()) && !self.supports_mesh() {
+            return Err("recovered Metal device does not support registered mesh programs".into());
+        }
+        self.mesh_programs = programs.clone();
+        Ok(())
+    }
+
+    /// Replace all registrations with entry-name matches across every shader.
     /// Register before creating pipelines. Unsupported devices keep both
     /// the portable grid producer and its matching indirect draw.
     ///
@@ -45,11 +120,33 @@ impl MetalDevice {
     /// entry must share the portable layout. All submitted grids, shader
     /// accesses and buffer layouts must satisfy the registered functions.
     pub unsafe fn set_mesh_programs(&mut self, programs: &'static [MeshProgram]) -> bool {
-        if !self.raw.supportsFamily(MTLGPUFamily::Apple9) || !valid(programs) {
+        if self.lost || !self.supports_mesh() || !valid(programs) {
             return false;
         }
-        self.mesh_programs = programs;
+        self.mesh_programs = Programs {
+            legacy: programs,
+            ..Programs::default()
+        };
         true
+    }
+
+    /// Replace the programs for one draw shader and its grid producer. The first
+    /// keyed registration clears legacy matches. An empty slice removes this draw.
+    /// Conflicting replacements for a shared producer leave the table unchanged.
+    ///
+    /// # Safety
+    /// Follow the requirements of [Self::set_mesh_programs] for the two named
+    /// shaders. Register before creating either pipeline.
+    pub unsafe fn set_mesh_programs_for_shader(
+        &mut self,
+        draw_key: ShaderKey,
+        compute_key: ShaderKey,
+        programs: &'static [MeshProgram],
+    ) -> bool {
+        !self.lost
+            && self.supports_mesh()
+            && valid(programs)
+            && self.mesh_programs.set(draw_key, compute_key, programs)
     }
 }
 
@@ -199,9 +296,8 @@ impl MeshProgram {
 mod tests {
     use super::*;
 
-    #[test]
-    fn mesh_registration_rejects_ambiguous_entries_and_invalid_slots() {
-        let program = || MeshProgram {
+    const fn program() -> MeshProgram {
+        MeshProgram {
             vertex: "portable",
             compute: Some(("produce", "produce_grid")),
             library: &[1],
@@ -220,7 +316,42 @@ mod tests {
             payload_bytes: 16,
             max_mesh_groups: 1,
             grid_offset: 16,
+        }
+    }
+
+    #[test]
+    fn mesh_lookup_scopes_the_draw_and_its_grid_producer_independently() {
+        const FIRST: &[MeshProgram] = &[program()];
+        const SECOND: &[MeshProgram] = &[MeshProgram {
+            mesh: "mesh2",
+            compute: Some(("produce", "produce_grid2")),
+            ..program()
+        }];
+        let a = ShaderKey([1; 32]);
+        let b = ShaderKey([2; 32]);
+        let mut programs = Programs {
+            legacy: FIRST,
+            ..Programs::default()
         };
+        assert!(programs.draw(b, b"portable").is_some());
+        assert_eq!(programs.compute(a, b"produce"), b"produce_grid");
+        assert!(programs.set(a, b, FIRST));
+        assert!(programs.draw(b, b"portable").is_none());
+        assert_eq!(programs.compute(a, b"produce"), b"produce");
+        assert!(!programs.set(b, b, SECOND));
+        assert!(programs.draw(b, b"portable").is_none());
+        assert!(programs.set(b, a, SECOND));
+        assert_eq!(programs.draw(a, b"portable").unwrap().mesh, "mesh");
+        assert_eq!(programs.draw(b, b"portable").unwrap().mesh, "mesh2");
+        assert_eq!(programs.compute(a, b"produce"), b"produce_grid2");
+        assert_eq!(programs.compute(b, b"produce"), b"produce_grid");
+        assert!(programs.set(b, a, &[]));
+        assert_eq!(programs.compute(a, b"produce"), b"produce");
+        assert_eq!(programs.compute(b, b"produce"), b"produce_grid");
+    }
+
+    #[test]
+    fn mesh_registration_rejects_ambiguous_entries_and_invalid_slots() {
         assert!(valid(&[program()]));
         assert!(!valid(&[program(), program()]));
         assert!(!valid(&[
