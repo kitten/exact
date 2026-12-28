@@ -60,9 +60,12 @@ impl WgpuDevice {
                 Command::CreateTexture(_,d) | Command::CreateMipTexture(_,d,_) if d.format.is_atomic_image() => Some("R64Uint requires Vulkan".into()),
                 #[cfg(not(target_arch="wasm32"))]
                 Command::CreateBindGroupLayout(_,entries) if entries.iter().any(|b|b.kind==BindingKind::StorageTextureAtomicR64Uint) => Some("64-bit image atomics require Vulkan".into()),
-                #[cfg(not(target_arch="wasm32"))]
-                Command::CopyBlockRegion { .. } => Some("block copies require native Metal or Vulkan".into()),
-                Command::CopyBlocks { .. } => Some("block copies require native Metal or Vulkan".into()),
+                Command::CreateTexture(_,d) | Command::CreateMipTexture(_,d,_)
+                    if d.usage.contains(TextureUsage::STORAGE_BINDING) && !self.supports_storage_write(d.format) =>
+                    Some(format!("unsupported storage format {:?}; fix: choose a writable format for this device", d.format)),
+                Command::CreateBindGroupLayout(_, entries) if entries.iter().any(|b|
+                    b.kind.storage_format().is_some_and(|f| !self.supports_storage_write(f))) =>
+                    Some("unsupported storage layout; fix: choose a writable format for this device".into()),
                 Command::CreateBindGroupLayout(_, entries) if entries.iter().any(|b| b.kind == BindingKind::TextureHeap) =>
                     Some("texture heaps require native Metal or Vulkan".into()),
                 Command::CreateBuffer(_, d) => (d.size > max_bytes).then(|| {
