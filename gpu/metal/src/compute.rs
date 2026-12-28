@@ -35,7 +35,18 @@ pub(super) fn prepare_compute_pipeline(
             slots.workgroup_size
         ));
     }
+    let buffers = held
+        .entry
+        .bindings
+        .iter()
+        .filter_map(|b| match b.kind {
+            BindingKind::StorageReadWrite => Some((b.group, b.binding, true)),
+            BindingKind::Uniform | BindingKind::StorageRead => Some((b.group, b.binding, false)),
+            _ => None,
+        })
+        .collect();
     Ok(ComputeState {
+        buffers,
         state,
         slots: slots.clone(),
         workgroup_size: slots.workgroup_size,
@@ -61,6 +72,25 @@ pub(super) fn compute(
     let enc = scope.open(raw_enc);
     count.encoders_opened(1);
 
+    // A serial compute encoder orders dependent dispatches. Reset logical
+    // bindings at each pass even though the native encoder remains open.
+    for body in commands.split(|c| matches!(c, Command::EndComputePass)) {
+        let body = match body {
+            [Command::BeginComputePass(_), rest @ ..] => rest,
+            _ => body,
+        };
+        encode_pass(&enc, body, r, count);
+    }
+    enc.end();
+    Ok(())
+}
+
+fn encode_pass(
+    enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    commands: &[Command],
+    r: &Resources,
+    count: &mut MetalCounters,
+) {
     let mut pipeline: Option<(u32, &ComputeState)> = None;
     let mut pipeline_dirty = true;
     let mut dirty_groups = 0u8;
@@ -118,14 +148,14 @@ pub(super) fn compute(
                             lengths[slot as usize] = *size;
                             sizes_changed = true;
                         }
-                        ffi::compute_bind(&enc, slot, bound);
+                        ffi::compute_bind(enc, slot, bound);
                         count.resource_binds(1);
                     }
                     if let Some(slot) = s.sizes_buffer_slot
                         && sizes_changed
                     {
                         render::with_packed_sizes(s, &lengths, |words| {
-                            ffi::compute_sizes(&enc, slot, words);
+                            ffi::compute_sizes(enc, slot, words);
                         });
                         count.size_uploads(1);
                         sizes_valid = true;
@@ -135,11 +165,11 @@ pub(super) fn compute(
                 }
                 match c {
                     Command::DispatchWorkgroups(x, y, z) => {
-                        ffi::dispatch(&enc, [*x, *y, *z], p.workgroup_size);
+                        ffi::dispatch(enc, [*x, *y, *z], p.workgroup_size);
                     }
                     Command::DispatchWorkgroupsIndirect(buf, offset) => {
                         ffi::dispatch_indirect(
-                            &enc,
+                            enc,
                             r.buffer(buf.index),
                             *offset as usize,
                             p.workgroup_size,
@@ -152,6 +182,4 @@ pub(super) fn compute(
             _ => unreachable!("validated compute pass"),
         }
     }
-    enc.end();
-    Ok(())
 }

@@ -139,21 +139,39 @@ pub(super) fn pass(
     let mut buffers = resources::FxSet::default();
     let mut groups = resources::FxMap::default();
     let mut last_group = None;
+    let mut pages = false;
     let mut end = None;
     for (i, c) in rest.iter().enumerate() {
-        let (h, stages, flags) = match c {
+        let (h, range, stages, flags) = match c {
             Command::EndRenderPass => {
                 end = Some(i);
                 break;
             }
-            Command::SetVertexBuffer(_, h, ..) => (
+            Command::SetPipeline(h) => {
+                pages = encoder.cx.page_mesh.is_some() && r.pipeline(h.index).layout.page_stream();
+                continue;
+            }
+            Command::SetVertexBuffer(_, h, o, s) => (
                 h,
+                *o..*o + *s,
                 Stage::VERTEX_ATTRIBUTE_INPUT,
                 Access::VERTEX_ATTRIBUTE_READ,
             ),
-            Command::SetIndexBuffer(h, ..) => (h, Stage::INDEX_INPUT, Access::INDEX_READ),
-            Command::DrawIndirect(h, _) | Command::DrawIndexedIndirect(h, _) => {
-                (h, Stage::DRAW_INDIRECT, Access::INDIRECT_COMMAND_READ)
+            Command::SetIndexBuffer(h, _, o, s) => {
+                (h, *o..*o + *s, Stage::INDEX_INPUT, Access::INDEX_READ)
+            }
+            Command::DrawIndirect(h, o) | Command::DrawIndexedIndirect(h, o) => {
+                let range = match c {
+                    Command::DrawIndirect(_, 16) if pages => ffi::PAGE_GRID,
+                    Command::DrawIndirect(..) => *o..*o + 16,
+                    _ => *o..*o + 20,
+                };
+                (
+                    h,
+                    range,
+                    Stage::DRAW_INDIRECT,
+                    Access::INDIRECT_COMMAND_READ,
+                )
             }
             Command::SetBindGroup(_, h) => {
                 if last_group.replace(h.index) == Some(h.index) {
@@ -164,13 +182,13 @@ pub(super) fn pass(
                 };
                 let group = entry.insert(r.group(h.index));
                 count.group_lookups(1);
-                for (id, scope, _) in &group.buffers {
+                for (id, range, scope, _) in &group.buffers {
                     // An unused group may still name a destroyed buffer. Shared draw
                     // validation checks every binding of each group that a draw reads.
-                    if buffers.insert((*id, scope.0.as_raw(), scope.1.as_raw()))
+                    if buffers.insert((*id, range.clone(), scope.0.as_raw(), scope.1.as_raw()))
                         && let Some(Object::Buffer(b)) = r.get(Kind::Buffer, *id)
                     {
-                        access.buffer(*id, b, *scope, false);
+                        access.buffer(*id, b, range.clone(), *scope, false);
                     }
                 }
                 for image in &group.images {
@@ -182,8 +200,14 @@ pub(super) fn pass(
             }
             _ => continue,
         };
-        if buffers.insert((h.index, stages.as_raw(), flags.as_raw())) {
-            access.buffer(h.index, r.buffer(h.index), Scope(stages, flags), false);
+        if buffers.insert((h.index, range.clone(), stages.as_raw(), flags.as_raw())) {
+            access.buffer(
+                h.index,
+                r.buffer(h.index),
+                range,
+                Scope(stages, flags),
+                false,
+            );
         }
     }
     let commands = &rest[..end.expect("validated closed pass")];

@@ -451,7 +451,7 @@ pub(super) struct SampledImage {
 pub(super) struct Group {
     _pool: ffi::Owned<vk::DescriptorPool>,
     pub set: vk::DescriptorSet,
-    pub buffers: Vec<(u32, Scope, bool)>,
+    pub buffers: Vec<(u32, std::ops::Range<u64>, Scope, bool)>,
     pub images: Vec<SampledImage>,
     #[cfg(test)]
     pub linear_sampler: bool,
@@ -500,7 +500,7 @@ impl Group {
                         ),
                         _ => (Access::SHADER_STORAGE_READ, false),
                     };
-                    buffers.push((h.index, Scope(stages, access), write));
+                    buffers.push((h.index, offset..offset + size, Scope(stages, access), write));
                     #[cfg(all(test, feature = "surface-tests"))]
                     if cx.trace.borrow().seed == crate::trace::Seed::RetainBinding {
                         retained_buffers.push(b.clone());

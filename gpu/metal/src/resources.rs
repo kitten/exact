@@ -46,12 +46,14 @@ pub(super) enum Object {
     Sampler(Obj<dyn MTLSamplerState>),
 }
 pub(super) struct ComputeState {
+    pub buffers: Box<[(u32, u32, bool)]>,
     pub state: Obj<dyn MTLComputePipelineState>,
     pub slots: MetalStageSlots,
     pub workgroup_size: [u32; 3],
     pub minimums: validate::BindingSizes,
 }
 pub(super) struct TextureData {
+    pub layer_backed: bool,
     pub raw: Obj<dyn MTLTexture>,
     pub desc: TextureDesc,
     pub levels: u32,
@@ -250,6 +252,7 @@ impl MetalDevice {
                     }
                     .map_err(|reason| fail(reason.into()))?;
                     Object::Texture(TextureData {
+                        layer_backed: self.layer_memory.contains_key(&id),
                         raw,
                         desc: d.clone(),
                         levels,

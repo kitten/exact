@@ -61,7 +61,8 @@ impl<'a> Recording<'a> {
             match c {
                 CreateBuffer(h, _) => {
                     let buffer = r.buffer(h.index);
-                    self.access.buffer(h.index, buffer, TRANSFER_WRITE, true);
+                    self.access
+                        .buffer(h.index, buffer, 0..buffer.size, TRANSFER_WRITE, true);
                     self.access.flush(encoder, count);
                     encoder.zero_buffer(buffer);
                 }
@@ -140,7 +141,11 @@ impl<'a> Recording<'a> {
                     let dst = r.texture(target.index);
                     let range = dst.range(0, 1, 0, 1);
                     self.access.define(encoder, count, target.index, dst, range);
-                    self.access.buffer(source.index, src, TRANSFER_READ, false);
+                    let format = dst.desc.format;
+                    let bytes = format.row_bytes(dst.desc.size.width)
+                        * u64::from(format.block_rows(dst.desc.size.height));
+                    self.access
+                        .buffer(source.index, src, 0..bytes, TRANSFER_READ, false);
                     self.access.image(
                         target.index,
                         dst,
@@ -267,7 +272,13 @@ impl<'a> Recording<'a> {
                         .reserve(&encoder.cx, belt, len, 4, count)
                         .map_err(fail)?;
                     self.transfers.prepare(span, encoder, count);
-                    self.access.buffer(buffer.index, src, TRANSFER_READ, false);
+                    self.access.buffer(
+                        buffer.index,
+                        src,
+                        *offset..*offset + *size,
+                        TRANSFER_READ,
+                        false,
+                    );
                     self.access.flush(encoder, count);
                     encoder.copy_buffer(
                         src,
@@ -621,7 +632,15 @@ impl<'a> Recording<'a> {
         count: &mut Counters,
     ) {
         self.transfers.prepare(source, encoder, count);
-        self.access.buffer(id, dst, TRANSFER_WRITE, true);
+        for region in regions {
+            self.access.buffer(
+                id,
+                dst,
+                region.dst_offset..region.dst_offset + region.size,
+                TRANSFER_WRITE,
+                true,
+            );
+        }
         self.access.flush(encoder, count);
         encoder.copy_buffer(self.transfers.buffer(source), dst, regions);
         count.buffer_copies(1);

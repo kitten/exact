@@ -10,16 +10,19 @@ struct IndirectArgs {
 };
 
 struct ClampParams {
+    ulong srcOffset;
     uint dstIndex;
     uint maxIndices;
 };
 
 kernel void exact_clamp_indexed_indirect(
-    device const IndirectArgs* src [[buffer(0)]],
+    device const uchar* src [[buffer(0)]],
     device IndirectArgs* dst [[buffer(1)]],
-    constant ClampParams& params [[buffer(2)]]
+    constant ClampParams* batch [[buffer(2)]],
+    uint lane [[thread_position_in_grid]]
 ) {
-    IndirectArgs a = src[0];
+    ClampParams params = batch[lane];
+    IndirectArgs a = *reinterpret_cast<device const IndirectArgs*>(src + params.srcOffset);
     ulong end = ulong(a.firstIndex) + ulong(a.indexCount);
     if (end > ulong(params.maxIndices)) {
         a.indexCount = 0u;
