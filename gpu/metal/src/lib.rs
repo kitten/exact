@@ -120,6 +120,7 @@ counters!(
     encoders_opened,
     draws,
     tile_dispatches,
+    sparse_discard_tiles,
     bind_group_lookups,
     pipeline_sets,
     resource_binds,
