@@ -1145,7 +1145,7 @@ fn discarded_remove(discarded: &mut Vec<(u32, u32)>, key: (u32, u32)) -> bool {
         false
     }
 }
-fn clear_texture_mip(
+pub(super) fn clear_texture_mip(
     blit: &ProtocolObject<dyn MTLBlitCommandEncoder>,
     zeros: &ProtocolObject<dyn MTLBuffer>,
     t: &TextureData,

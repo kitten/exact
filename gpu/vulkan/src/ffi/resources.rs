@@ -104,7 +104,9 @@ impl Drop for Memory {
 
 pub(crate) struct Image {
     handle: Owned<vk::Image>,
-    _memory: Memory,
+    memory: Rc<Memory>,
+    shareable: Option<vk::MemoryRequirements>,
+    pub reused: bool,
 }
 
 impl Image {
@@ -235,7 +237,38 @@ impl Context {
     pub fn image(
         self: &Rc<Self>,
         info: &vk::ImageCreateInfo<'_>,
+        placement: bool,
+        previous: Option<&Image>,
     ) -> std::result::Result<Image, Error> {
+        let mut info = *info;
+        if placement {
+            let flags = vk::ImageCreateFlags::ALIAS;
+            // SAFETY: Query the same device and descriptor used below before
+            // opting in to aliasing. Unsupported profiles keep ordinary images.
+            let limits = unsafe {
+                self.instance
+                    .raw
+                    .get_physical_device_image_format_properties(
+                        self.physical,
+                        info.format,
+                        info.image_type,
+                        info.tiling,
+                        info.usage,
+                        flags,
+                    )
+            };
+            if let Ok(l) = limits
+                && l.max_extent.width >= info.extent.width
+                && l.max_extent.height >= info.extent.height
+                && l.max_extent.depth >= info.extent.depth
+                && l.max_array_layers >= info.array_layers
+                && l.max_mip_levels >= info.mip_levels
+                && l.sample_counts.contains(info.samples)
+            {
+                info.flags = flags;
+            }
+        }
+        let info = &info;
         #[cfg(test)]
         crate::model::image(info);
         self.inject(Point::CreateImage)?;
@@ -259,17 +292,33 @@ impl Context {
         } else {
             AllocationScheme::GpuAllocatorManaged
         };
-        let memory = self.allocate(needs, MemoryLocation::GpuOnly, false, scheme)?;
+        let shareable =
+            (!dedicated && info.flags.contains(vk::ImageCreateFlags::ALIAS)).then_some(needs);
+        let shared = previous.filter(|image| {
+            shareable.is_some()
+                && image.shareable.is_some_and(|root| {
+                    root.size == needs.size
+                        && root.alignment == needs.alignment
+                        && root.memory_type_bits == needs.memory_type_bits
+                })
+        });
+        let memory = match shared {
+            Some(image) => image.memory.clone(),
+            None => Rc::new(self.allocate(needs, MemoryLocation::GpuOnly, false, scheme)?),
+        };
         let allocation = memory.allocation.as_ref().unwrap();
         self.inject(Point::BindImage)?;
-        // SAFETY: This allocation was made for the image requirements and outlives the image handle.
+        // SAFETY: Aliases have identical requirements and retain the allocation.
+        // Dedicated images never share. Encoding orders the ownership change.
         unsafe {
             self.raw
                 .bind_image_memory(handle.raw, allocation.memory(), allocation.offset())
         }?;
         Ok(Image {
             handle,
-            _memory: memory,
+            memory,
+            shareable,
+            reused: shared.is_some(),
         })
     }
 
