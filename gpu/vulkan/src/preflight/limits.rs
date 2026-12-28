@@ -15,6 +15,10 @@ pub(crate) struct Formats {
 }
 
 impl Formats {
+    pub(crate) fn supports_image_atomic32(&self) -> bool {
+        cv::image_atomic32(self.features[&vk::Format::R32_UINT])
+    }
+
     pub(crate) fn optimal(&self, format: vk::Format) -> vk::FormatFeatureFlags {
         self.features[&format].optimal_tiling_features
     }

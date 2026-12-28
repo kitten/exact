@@ -541,9 +541,7 @@ impl<M: Mode> GraphicsQueue<M> {
 
     /// Whether compute can use atomic operations on R32Uint storage textures.
     pub fn supports_image_atomic32(&self) -> bool {
-        self.formats
-            .optimal(vk::Format::R32_UINT)
-            .contains(vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC)
+        self.formats.supports_image_atomic32()
     }
 
     /// Query sparse geometry for the format and usages used at creation.

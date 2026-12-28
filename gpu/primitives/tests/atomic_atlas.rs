@@ -40,8 +40,7 @@ mod native {
         Handle::new(index, 1)
     }
 
-    fn dispatch(device: &mut VulkanDevice, id: u64, frame: &Frame, expected: [f32; 3]) {
-        device.submit(SubmissionId(id), frame);
+    fn check_samples(device: &mut VulkanDevice, id: u64, expected: [f32; 3]) {
         let until = Instant::now() + Duration::from_secs(15);
         let (mut committed, mut read) = (false, false);
         while !committed || !read {
@@ -70,8 +69,20 @@ mod native {
         use Command::*;
         let shader = super::bake();
         let key = shader.reflection.key;
-        let mut d = VulkanDevice::new(Capabilities::default()).unwrap();
-        assert!(d.supports_image_atomic32());
+        let strict = std::env::var("EXACT_VULKAN_REQUIRE_SPARSE").as_deref() == Ok("1");
+        let mut d = if std::env::var_os("EXACT_VULKAN_VALIDATION").is_some() {
+            VulkanDevice::with_validation(Capabilities::default())
+        } else {
+            VulkanDevice::new(Capabilities::default())
+        }
+        .unwrap();
+        if !d.supports_image_atomic32() {
+            assert!(!strict, "required R32Uint image atomics unavailable");
+            eprintln!("R32Uint image atomics unavailable");
+            let messages = d.close_with_validation_messages().unwrap();
+            assert!(messages.is_empty(), "{}", messages.join("\n"));
+            return;
+        }
         // SAFETY: The pinned validator checked the exact words produced above.
         unsafe { d.register_shaders(vec![shader]) }.unwrap();
         let usage = TextureUsage::STORAGE_BINDING | TextureUsage::TEXTURE_BINDING;
@@ -96,6 +107,10 @@ mod native {
         let a = AtlasTile { x: 0, y: 0 };
         let b = AtlasTile { x: 3, y: 0 };
         let sparse = backing.tile_size().is_some();
+        assert!(
+            !strict || sparse,
+            "required sparse atomic R32Uint backing: {backing:?}"
+        );
         if sparse {
             d.set_atlas_tiles(h(0), &[a]).unwrap();
         }
@@ -174,15 +189,14 @@ mod native {
             DispatchWorkgroups(1, 1, 1),
         ]);
         commands.extend(resolve.clone());
-        dispatch(
-            &mut d,
-            1,
+        d.submit(
+            SubmissionId(1),
             &Frame {
                 commands,
                 bytes: b"reduceresolve".to_vec(),
             },
-            [0.125, 1., if sparse { 0. } else { 1. }],
         );
+        check_samples(&mut d, 1, [0.125, 1., if sparse { 0. } else { 1. }]);
         if sparse {
             let mut commands = vec![begin];
             commands.extend(resolve);
@@ -190,11 +204,15 @@ mod native {
                 commands,
                 bytes: vec![],
             };
+            let mut prepared = d.prepare_detached(&frame).unwrap();
             for (id, page, expected) in [(2, b, [0., 0., 1.]), (3, a, [1., 1., 0.])] {
                 d.enqueue_atlas_tiles(h(0), AtlasUpdate::Replace(&[page]))
                     .unwrap();
-                dispatch(&mut d, id, &frame, expected);
+                prepared.replay(&mut d, SubmissionId(id));
+                check_samples(&mut d, id, expected);
             }
         }
+        let messages = d.close_with_validation_messages().unwrap();
+        assert!(messages.is_empty(), "{}", messages.join("\n"));
     }
 }

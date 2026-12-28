@@ -222,6 +222,58 @@ fn sparse_bind_survives_failed_upload_submission() {
 }
 
 #[test]
+#[ignore = "requires a Vulkan adapter with sparse buffers"]
+fn sparse_buffer_bind_survives_failed_fill_submission() {
+    for timeline in [true, false] {
+        let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
+        let mut d = VulkanDevice::open(Capabilities::default(), validation, timeline).unwrap();
+        if !timeline {
+            assert_eq!(d.profile().completion, Path::Legacy);
+        }
+        let mut desc = BufferDesc {
+            size: 1 << 20,
+            usage: BufferUsage::STORAGE | BufferUsage::COPY_DST,
+        };
+        let Some(stride) = d.sparse_buffer_page_size(&desc).unwrap() else {
+            assert!(
+                std::env::var("EXACT_VULKAN_REQUIRE_SPARSE").as_deref() != Ok("1"),
+                "required sparse storage buffers unavailable"
+            );
+            eprintln!("sparse storage buffers unavailable");
+            return;
+        };
+        desc.size = stride * 2;
+        let handle = Handle::new(0, 1);
+        assert_eq!(
+            d.create_sparse_buffer(handle, desc, 1).unwrap(),
+            Some(stride)
+        );
+        eprintln!(
+            "testing sparse buffer fill failure on {:?}",
+            d.profile().completion
+        );
+        let replace = |d: &mut VulkanDevice, page| {
+            d.enqueue_buffer_pages(
+                handle,
+                BufferPageUpdate::Replace(std::slice::from_ref(&(page..page + 1))),
+            )
+        };
+        for page in [0, 1, 0] {
+            assert_eq!(replace(&mut d, page).unwrap(), AtlasEnqueue::Queued);
+        }
+        d.wait_atlas().unwrap();
+        assert!(d.flight.is_empty() && !d.cx.sparse_bind_pending.get());
+        d.cx.trace.borrow_mut().faults =
+            vec![(Point::Submit, vk::Result::ERROR_OUT_OF_HOST_MEMORY, 1)];
+        assert!(replace(&mut d, 1).is_err());
+        assert!(d.loss.is_some() && d.flight.is_empty());
+        assert!(d.cx.sparse_bind_pending.get());
+        let messages = d.close_with_validation_messages().unwrap();
+        assert!(messages.is_empty(), "{}", messages.join("\n"));
+    }
+}
+
+#[test]
 fn sparse_bridge_reuses_a_binary_without_waiting_on_the_host() {
     let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
     let d = VulkanDevice::open(Capabilities::default(), validation, false).unwrap();

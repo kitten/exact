@@ -281,6 +281,9 @@ impl Preflight<'_> {
                 );
             }
         }
+        self.sampling(&view.dispatching().layout, view, |slot| {
+            view.compute_group(slot)
+        })?;
         self.compute_checked = true;
         Ok(())
     }

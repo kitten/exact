@@ -42,7 +42,7 @@ impl VulkanAdapter {
         usage: TextureUsage,
     ) -> std::result::Result<Size, AtlasFallback> {
         atlas_geometry(
-            &self.instance.raw,
+            &self.instance,
             self.adapter.physical,
             self.adapter.sparse_images,
             format,
@@ -74,7 +74,7 @@ impl Context {
         usage: TextureUsage,
     ) -> std::result::Result<Size, AtlasFallback> {
         atlas_geometry(
-            &self.instance.raw,
+            &self.instance,
             self.physical,
             self.sparse_images,
             format,
@@ -84,7 +84,7 @@ impl Context {
 }
 
 fn atlas_geometry(
-    driver: &ash::Instance,
+    instance: &Instance,
     physical: vk::PhysicalDevice,
     enabled: bool,
     format: Format,
@@ -107,14 +107,16 @@ fn atlas_geometry(
     // SAFETY: The physical device belongs to this instance. The query uses
     // the same image type, sample count, tiling and usage as creation.
     let formats = unsafe {
-        driver.get_physical_device_sparse_image_format_properties(
-            physical,
-            crate::convert::format(format),
-            vk::ImageType::TYPE_2D,
-            vk::SampleCountFlags::TYPE_1,
-            crate::convert::texture_usage(&desc, false),
-            vk::ImageTiling::OPTIMAL,
-        )
+        instance
+            .raw
+            .get_physical_device_sparse_image_format_properties(
+                physical,
+                crate::convert::format(format),
+                vk::ImageType::TYPE_2D,
+                vk::SampleCountFlags::TYPE_1,
+                crate::convert::texture_usage(&desc, instance.platform.is_some()),
+                vk::ImageTiling::OPTIMAL,
+            )
     };
     if formats.is_empty() {
         return Err(AtlasFallback::UnsupportedFormat);
@@ -137,6 +139,7 @@ pub(super) struct Adapter {
     pub sampled_indexing: bool,
     pub image_atomic32: bool,
     pub sparse_images: bool,
+    pub sparse_requirements: bool,
     pub sparse_buffer: bool,
     pub sparse_depth: Option<exact_gpu_device::Size>,
     pub extended_storage: bool,
@@ -227,8 +230,12 @@ impl Adapter {
                 );
             }
             let mut maintenance1 = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
+            let mut sparse_requirements = vk::PhysicalDeviceMaintenance4Features::default();
             let mut features = Features::default();
             let mut query = vk::PhysicalDeviceFeatures2::default();
+            if api >= vk::API_VERSION_1_3 {
+                query = query.push_next(&mut sparse_requirements);
+            }
             let mut rate = vk::PhysicalDeviceFragmentShadingRateFeaturesKHR::default();
             if api >= vk::API_VERSION_1_2 && has(khr::fragment_shading_rate::NAME) {
                 query = query.push_next(&mut rate);
@@ -382,14 +389,15 @@ impl Adapter {
                 rate_2x2: rate.pipeline_fragment_shading_rate != 0
                     && rate::supports_2x2(instance, physical),
                 visibility,
-                image_atomic32: driver
-                    .get_physical_device_format_properties(physical, vk::Format::R32_UINT)
-                    .optimal_tiling_features
-                    .contains(vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC),
+                image_atomic32: crate::convert::image_atomic32(
+                    driver.get_physical_device_format_properties(physical, vk::Format::R32_UINT),
+                ),
                 sparse_images,
+                sparse_requirements: (sparse_images || sparse_buffer)
+                    && sparse_requirements.maintenance4 != 0,
                 sparse_buffer,
                 sparse_depth: atlas_geometry(
-                    driver,
+                    instance,
                     physical,
                     sparse_images,
                     depth.format,
@@ -530,6 +538,11 @@ impl Adapter {
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
             .enabled_features(&features);
+        let mut sparse_requirements =
+            vk::PhysicalDeviceMaintenance4Features::default().maintenance4(true);
+        if self.sparse_requirements {
+            info = info.push_next(&mut sparse_requirements);
+        }
         if enable_rate {
             info = info.push_next(&mut rate);
         }

@@ -18,6 +18,13 @@ use crate::{
 };
 use ash::vk;
 
+pub(super) fn buffer_size(desc: &BufferDesc, limit: u64) -> Result<u64, &'static str> {
+    desc.size
+        .checked_next_multiple_of(4)
+        .filter(|&s| s <= limit)
+        .ok_or("Vulkan buffer limit; fix: reduce buffer size")
+}
+
 #[derive(Default)]
 struct Pass {
     size: (u32, u32),
@@ -311,11 +318,7 @@ impl<'a> Preflight<'a> {
                 self.modules.insert(h.index, *key);
             }
             CreateBuffer(h, d) => {
-                let size = d
-                    .size
-                    .checked_next_multiple_of(4)
-                    .filter(|&s| s <= self.cx.max_buffer_size)
-                    .ok_or("Vulkan buffer limit; fix: reduce buffer size")?;
+                let size = buffer_size(d, self.cx.max_buffer_size)?;
                 self.buffer_sizes.insert(h.index, size);
             }
             CreateTexture(_, d) => self.texture(d, 1)?,
@@ -361,10 +364,7 @@ impl<'a> Preflight<'a> {
                         BindingResource::Texture(v) => {
                             let desc = view.attachment(&v)?;
                             if kind == BindingKind::StorageTextureAtomicR32Uint
-                                && !self
-                                    .formats
-                                    .optimal(vk::Format::R32_UINT)
-                                    .contains(vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC)
+                                && !self.formats.supports_image_atomic32()
                             {
                                 return Err(
                                     "Vulkan R32Uint storage image atomics unavailable".into()
@@ -376,11 +376,7 @@ impl<'a> Preflight<'a> {
                                 return Err("Vulkan sampled image kind mismatch; fix: use a single-sample view of the declared kind".into());
                             }
                         }
-                        BindingResource::Sampler(s) => {
-                            if self.sampler(s.index).0 != (kind == BindingKind::ComparisonSampler) {
-                                return Err("Vulkan sampler kind mismatch; fix: match sampler comparison to the layout".into());
-                            }
-                        }
+                        BindingResource::Sampler(_) => {}
                     }
                 }
                 if let Some(array) = self
@@ -594,7 +590,7 @@ impl<'a> Preflight<'a> {
                 );
             }
         }
-        self.sampling(pipeline, view)?;
+        self.sampling(&pipeline.layout, view, |slot| view.group(slot))?;
         let mut held = [u64::MAX; 2];
         for (slot, vertex) in pipeline.vertices.iter().enumerate() {
             let bound = self.pass.vertices.get(slot as u32);
@@ -766,17 +762,17 @@ impl Preflight<'_> {
         Ok(())
     }
 
-    /// Check every possible pairing across groups. Only non-comparison samplers require
-    /// linear filtering support (Vulkan draw rules 04553 and 04770).
-    fn sampling(
+    /// Only non-comparison samplers require linear filtering support
+    /// (Vulkan draw and dispatch rules 04553 and 04770).
+    fn sampling<'a>(
         &self,
-        pipeline: &PipelineDesc,
-        view: &ValidationView<'_, '_>,
+        layout: &Handle<PipelineLayout>,
+        view: &ValidationView<'a, '_>,
+        group: impl Fn(u32) -> Result<&'a [Binding], String>,
     ) -> Result<(), String> {
-        let groups = view.layout(&pipeline.layout)?.len() as u32;
         let (mut linear, mut unfiltered) = (false, None);
-        for slot in 0..groups {
-            for b in view.group(slot)? {
+        for (slot, layout) in view.layout(layout)?.iter().enumerate() {
+            for b in group(slot as u32)? {
                 match b.resource {
                     BindingResource::Sampler(s) => {
                         let (compare, filtered) = self.sampler(s.index);
@@ -785,6 +781,20 @@ impl Preflight<'_> {
                     BindingResource::Texture(_)
                     | BindingResource::TextureHeap(_)
                     | BindingResource::TextureHeap8(_) => {
+                        // Loads and storage accesses do not use a sampler, even when
+                        // the same group contains a separate filtered texture.
+                        let kind = view.binding_kind(layout, b.binding)?;
+                        if kind.storage_format().is_some()
+                            || matches!(
+                                kind,
+                                BindingKind::TextureUint
+                                    | BindingKind::TextureUnfilterable
+                                    | BindingKind::TextureArrayUnfilterable
+                                    | BindingKind::Texture3dUnfilterable
+                            )
+                        {
+                            continue;
+                        }
                         for v in b.resource.sampled_views() {
                             let format = view.attachment(v)?.format;
                             if !self

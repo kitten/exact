@@ -107,6 +107,23 @@ impl AtlasDesc {
     }
 }
 
+/// Whether a sparse allocation may allocate and initialize the entire resource.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SparsePolicy {
+    #[default]
+    AllowDense,
+    RequireSparse,
+}
+
+impl SparsePolicy {
+    pub fn check_dense(self) -> Result<(), String> {
+        match self {
+            Self::AllowDense => Ok(()),
+            Self::RequireSparse => Err("sparse backing required; fix: check hardware support and page budget or allow dense allocation".into()),
+        }
+    }
+}
+
 /// Why a valid atlas uses ordinary storage instead of sparse pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AtlasFallback {
@@ -165,6 +182,38 @@ pub struct AtlasResidency {
     resident: BTreeSet<AtlasTile>,
 }
 
+/// A validated mapping change. Dropping it leaves the working set intact.
+pub struct AtlasChanges<'a> {
+    state: &'a mut AtlasResidency,
+    removed: BTreeSet<AtlasTile>,
+    added: BTreeSet<AtlasTile>,
+}
+
+impl AtlasChanges<'_> {
+    pub fn removed(&self) -> &BTreeSet<AtlasTile> {
+        &self.removed
+    }
+    pub fn added(&self) -> &BTreeSet<AtlasTile> {
+        &self.added
+    }
+    pub fn retained(&self) -> impl Iterator<Item = &AtlasTile> {
+        self.state.resident.difference(&self.removed)
+    }
+    pub fn region(&self, tile: AtlasTile) -> Option<Rect> {
+        self.state.region(tile)
+    }
+
+    /// Publish only after the queue accepts the mapping and initialization.
+    pub fn commit(self) {
+        for tile in self.removed {
+            self.state.resident.remove(&tile);
+        }
+        for tile in self.added {
+            self.state.resident.insert(tile);
+        }
+    }
+}
+
 impl AtlasResidency {
     pub fn new(size: Size, tile: Size, capacity: usize) -> Result<Self, String> {
         if [size.width, size.height, tile.width, tile.height].contains(&0) || capacity == 0 {
@@ -195,6 +244,49 @@ impl AtlasResidency {
             width: self.tile.width.min(self.size.width - x),
             height: self.tile.height.min(self.size.height - y),
         })
+    }
+
+    /// Plan only actual additions and removals. A delta touches no unrelated tiles.
+    pub fn changes(&mut self, update: AtlasUpdate<'_>) -> Result<Option<AtlasChanges<'_>>, String> {
+        let (removed, added) = match update {
+            AtlasUpdate::Replace(tiles) => {
+                if self.resident.len() == tiles.len() && self.resident.iter().eq(tiles) {
+                    return Ok(None);
+                }
+                let next = self.with_tiles(tiles)?.resident;
+                (
+                    self.resident.difference(&next).copied().collect(),
+                    next.difference(&self.resident).copied().collect(),
+                )
+            }
+            AtlasUpdate::Delta { remove, add } => {
+                let mut removed = BTreeSet::new();
+                let mut added = BTreeSet::new();
+                for &tile in remove {
+                    self.region(tile).ok_or("tile outside atlas")?;
+                    if self.resident.contains(&tile) {
+                        removed.insert(tile);
+                    }
+                }
+                for &tile in add {
+                    self.region(tile).ok_or("tile outside atlas")?;
+                    if !removed.remove(&tile) && !self.resident.contains(&tile) {
+                        added.insert(tile);
+                    }
+                    if self.resident.len() - removed.len() + added.len() > self.capacity {
+                        return Err("atlas tile budget exceeded".into());
+                    }
+                }
+                (removed, added)
+            }
+        };
+        Ok(
+            (!removed.is_empty() || !added.is_empty()).then_some(AtlasChanges {
+                state: self,
+                removed,
+                added,
+            }),
+        )
     }
 
     /// Return no work for an unchanged set. Sorted snapshots and empty
@@ -355,4 +447,53 @@ fn atlas_formats_and_initialization_are_explicit() {
         None
     );
     assert_eq!(AtlasBacking::Sparse(size).tile_size(), Some(size));
+}
+
+#[test]
+fn atlas_changes_publish_only_after_acceptance() {
+    let [a, b, c, d] = [0, 1, 2, 3].map(|x| AtlasTile { x, y: 0 });
+    let mut state = AtlasResidency::new(
+        Size {
+            width: 3,
+            height: 1,
+        },
+        Size {
+            width: 1,
+            height: 1,
+        },
+        2,
+    )
+    .unwrap()
+    .with_tiles(&[a, b])
+    .unwrap();
+    let swap = AtlasUpdate::Delta {
+        remove: &[a, a, b],
+        add: &[b, c, c],
+    };
+    {
+        let plan = state.changes(swap).unwrap().unwrap();
+        assert_eq!(plan.removed(), &BTreeSet::from([a]));
+        assert_eq!(plan.added(), &BTreeSet::from([c]));
+        assert!(plan.retained().copied().eq([b]));
+    }
+    assert!(
+        state
+            .changes(AtlasUpdate::Delta {
+                remove: &[a],
+                add: &[c, a]
+            })
+            .is_err()
+    );
+    assert!(
+        state
+            .changes(AtlasUpdate::Delta {
+                remove: &[d],
+                add: &[]
+            })
+            .is_err()
+    );
+    assert_eq!(state.resident(), &BTreeSet::from([a, b]));
+    state.changes(swap).unwrap().unwrap().commit();
+    assert!(state.changes(swap).unwrap().is_none());
+    assert_eq!(state.resident(), &BTreeSet::from([b, c]));
 }
