@@ -234,7 +234,9 @@ impl Plan {
                 for &level in &levels {
                     push(mode, argument + bit, 0, level);
                 }
-                for &level in levels.iter().rev().skip(1) {
+                // Scatter adds the block offset directly to the local rank.
+                // Only intermediate levels need a separate downward pass.
+                for &level in levels[1..].iter().rev().skip(1) {
                     push(mode, argument + bit, 1, level);
                 }
                 push(mode, argument + bit, 2, levels[0]);

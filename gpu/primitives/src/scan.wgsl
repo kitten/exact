@@ -9,13 +9,16 @@ fn contribution(i: u32) -> u32 {
 }
 
 fn scatter(i: u32) {
-    let rank = scratch[i];
+    var rank = scratch[i];
+    // In a single block the parent slot holds the total, not an offset.
+    if p.length > 128u { rank += scratch[p.parent + i / 128u]; }
     if p.operation >= 3u {
         radix_scatter(i, rank);
     } else if p.operation == 2u {
         if field(i) != 0u { copy_record(i, rank); }
     } else {
-        dst[p.output + i] = rank + select(0u, field(i), p.operation == 1u);
+        if p.operation == 1u { rank += field(i); }
+        dst[p.output + i] = rank;
     }
 }
 
