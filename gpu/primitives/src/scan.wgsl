@@ -1,4 +1,4 @@
-var<workgroup> sums: array<u32, 128>;
+var<workgroup> sums: array<u32, 256>;
 
 fn contribution(i: u32) -> u32 {
     if p.base != 0u { return scratch[p.base + i]; }
@@ -42,15 +42,16 @@ fn run(@builtin(workgroup_id) id: vec3u, @builtin(num_workgroups) grid: vec3u,
 
     var value = 0u;
     if i < p.length { value = contribution(i); }
-    sums[lane] = value;
-    workgroupBarrier();
+    // Alternate halves so no lane overwrites a neighbor's input before
+    // the next barrier. Keep the running sum local, including the last step.
+    var sum = value;
+    var bank = 0u;
     for (var step = 1u; step < 128u; step *= 2u) {
-        var addend = 0u;
-        if lane >= step { addend = sums[lane - step]; }
+        sums[bank + lane] = sum;
         workgroupBarrier();
-        sums[lane] += addend;
-        workgroupBarrier();
+        if lane >= step { sum += sums[bank + lane - step]; }
+        bank ^= 128u;
     }
-    if i < p.length { scratch[p.base + i] = sums[lane] - value; }
-    if lane == 127u { scratch[p.parent + i / 128u] = sums[lane]; }
+    if i < p.length { scratch[p.base + i] = sum - value; }
+    if lane == 127u { scratch[p.parent + i / 128u] = sum; }
 }
