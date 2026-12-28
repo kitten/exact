@@ -1,0 +1,70 @@
+#[path = "../src/sparse.rs"]
+mod sparse;
+
+use ash::vk;
+use exact_gpu_device::{AtlasTile, Size};
+use sparse::{Pages, supported};
+
+#[test]
+fn sparse_depth_requires_bindable_queue_and_zero_reads() {
+    let features = vk::PhysicalDeviceFeatures::default()
+        .sparse_binding(true)
+        .sparse_residency_image2_d(true);
+    let strict = vk::PhysicalDeviceSparseProperties::default().residency_non_resident_strict(true);
+    let queue = vk::QueueFlags::GRAPHICS | vk::QueueFlags::SPARSE_BINDING;
+    assert!(supported(&features, &strict, queue));
+    assert!(!supported(&features.sparse_binding(false), &strict, queue));
+    assert!(!supported(
+        &features.sparse_residency_image2_d(false),
+        &strict,
+        queue
+    ));
+    assert!(!supported(&features, &Default::default(), queue));
+    assert!(!supported(&features, &strict, vk::QueueFlags::GRAPHICS));
+}
+
+#[test]
+fn sparse_depth_reuses_only_evicted_slots_and_rejects_opaque_bindings() {
+    let size = Size {
+        width: 257,
+        height: 128,
+    };
+    let props = vk::SparseImageFormatProperties::default()
+        .aspect_mask(vk::ImageAspectFlags::DEPTH)
+        .image_granularity(vk::Extent3D {
+            width: 128,
+            height: 128,
+            depth: 1,
+        });
+    let depth = vk::SparseImageMemoryRequirements::default()
+        .format_properties(props)
+        .image_mip_tail_first_lod(1);
+    let metadata = depth.format_properties(props.aspect_mask(vk::ImageAspectFlags::METADATA));
+    let pages =
+        |budget, req: &[vk::SparseImageMemoryRequirements]| Pages::new(size, budget, 65536, req);
+    assert!(pages(2, &[]).is_none());
+    assert!(pages(2, &[depth, metadata]).is_none());
+    assert!(pages(2, &[metadata]).is_none());
+    assert!(pages(2, &[depth.image_mip_tail_first_lod(0)]).is_none());
+    assert!(pages(3, &[depth]).is_none());
+    let [a, b, c] = [0, 1, 2].map(|x| AtlasTile { x, y: 0 });
+    let first = pages(2, &[depth]).unwrap().replace(&[a, b]).unwrap();
+    assert!(first.replace(&[a, b, c]).is_err());
+    let next = first.replace(&[b, c, c]).unwrap();
+    let removed = first.binds_except(&next);
+    let added = next.binds_except(&first);
+    assert_eq!((removed.len(), added.len()), (1, 1));
+    assert_eq!(removed[0].offset.x, 0);
+    assert_eq!(added[0].offset.x, 256);
+    assert_eq!(added[0].extent.width, 1);
+    assert_eq!(
+        added[0].subresource.aspect_mask,
+        vk::ImageAspectFlags::DEPTH
+    );
+    assert_eq!(added[0].memory_offset, removed[0].memory_offset);
+    let empty = next.replace(&[]).unwrap();
+    let all = next.binds_except(&empty);
+    assert_eq!(all[0].memory_offset, 65536);
+    assert_eq!(all[1].memory_offset, 0);
+    assert!(empty.binds_except(&next).is_empty());
+}

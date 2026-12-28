@@ -1,5 +1,6 @@
 //! Owned Vulkan handle wrappers, memory suballocation, and resource/descriptor creation.
 use super::*;
+mod atlas;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
 
 pub(super) struct MemoryPools {
@@ -107,6 +108,7 @@ pub(crate) struct Image {
     memory: Rc<Memory>,
     shareable: Option<vk::MemoryRequirements>,
     pub reused: bool,
+    pub pages: Option<Box<RefCell<crate::sparse::Pages>>>,
 }
 
 impl Image {
@@ -319,6 +321,7 @@ impl Context {
             memory,
             shareable,
             reused: shared.is_some(),
+            pages: None,
         })
     }
 

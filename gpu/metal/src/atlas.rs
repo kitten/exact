@@ -10,7 +10,25 @@ impl MetalDevice {
         size: Size,
         budget: usize,
     ) -> Result<Option<Size>, String> {
-        let desc = atlas_texture(size);
+        self.create_atlas_texture(handle, atlas_texture(size), budget)
+    }
+
+    /// Like create_atlas, for a sampled Depth32Float render attachment.
+    pub fn create_depth_atlas(
+        &mut self,
+        handle: Handle<Texture>,
+        size: Size,
+        budget: usize,
+    ) -> Result<Option<Size>, String> {
+        self.create_atlas_texture(handle, depth_atlas_texture(size), budget)
+    }
+
+    fn create_atlas_texture(
+        &mut self,
+        handle: Handle<Texture>,
+        desc: TextureDesc,
+        budget: usize,
+    ) -> Result<Option<Size>, String> {
         let frame = Frame {
             commands: vec![Command::CreateTexture(handle, desc.clone())],
             bytes: vec![],

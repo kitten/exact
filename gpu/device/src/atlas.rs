@@ -1,4 +1,4 @@
-//! Single-level RGBA8 atlases. Tile coordinates are independent of pixel uploads.
+//! Single-level color and depth atlases. Tile coordinates are independent of pixel uploads.
 use crate::*;
 use std::collections::BTreeSet;
 
@@ -16,6 +16,16 @@ pub fn atlas_texture(size: Size) -> TextureDesc {
         usage: TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
         samples: SampleCount::One,
         layers: 0,
+    }
+}
+
+/// Single-sample depth attachment with shader reads and whole-image copies.
+pub fn depth_atlas_texture(size: Size) -> TextureDesc {
+    let color = atlas_texture(size);
+    TextureDesc {
+        format: Format::Depth32Float,
+        usage: color.usage | TextureUsage::RENDER_ATTACHMENT,
+        ..color
     }
 }
 
