@@ -782,12 +782,30 @@ fn prepared_upload_replays_with_distinct_submissions() {
         assert_eq!(replies[0].body, ReplyBody::Committed);
     }
     let work = template.into_frame();
+    {
+        let mut rebound = d.prepare(&work).unwrap();
+        rebound.replay(SubmissionId(4));
+        assert_eq!(rebound.poll()[0].body, ReplyBody::Committed);
+    }
     commit(
         &mut d,
-        4,
+        5,
         &frame(vec![Command::Destroy(Kind::Buffer, Handle::new(1, 1))]),
     );
-    assert!(d.prepare(work).is_err());
+    let missing = d.prepare(&work).err().unwrap();
+    assert!(missing.reason.contains("unknown Buffer handle"));
+    d.lose_device();
+    let _ = d.poll();
+    d.recover_device().unwrap();
+    let mut replacement = create(1);
+    let Command::CreateBuffer(handle, _) = &mut replacement else {
+        unreachable!()
+    };
+    handle.generation = d.generation();
+    d.submit(SubmissionId(6), &frame(vec![replacement]));
+    assert_eq!(d.poll()[0].body, ReplyBody::Committed);
+    let stale = d.prepare(&work).err().unwrap();
+    assert!(stale.reason.contains("stale generation"));
 }
 
 #[test]

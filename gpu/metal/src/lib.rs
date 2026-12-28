@@ -704,7 +704,13 @@ impl MetalDevice {
         })?
     }
     /// Validate once and reuse the frame scan while the resource set is fixed.
-    pub fn prepare(&mut self, frame: Frame) -> Result<CommandTemplate<'_, Self>, Refusal> {
+    /// Pass `&frame` to retain the recording after the template is dropped.
+    /// Each call rechecks its handles against the current device generation.
+    pub fn prepare<'a>(
+        &'a mut self,
+        frame: impl Into<std::borrow::Cow<'a, Frame>>,
+    ) -> Result<CommandTemplate<'a, Self>, Refusal> {
+        let frame = frame.into();
         let (_, _, _, scan) = self.check(&frame)?;
         CommandTemplate::checked(self, frame, move |device, id, frame| {
             let result = if device.lost {
