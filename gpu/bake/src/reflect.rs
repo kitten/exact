@@ -56,6 +56,31 @@ impl Shader {
                 if usage[h].is_empty() {
                     continue;
                 }
+                if let TypeInner::BindingArray { base, size } = module.types[var.ty].inner {
+                    if !matches!(size, naga::ArraySize::Constant(n) if n.get() == 4)
+                        || !matches!(
+                            module.types[base].inner,
+                            TypeInner::Image {
+                                dim: ImageDimension::D2,
+                                arrayed: true,
+                                class: ImageClass::Sampled {
+                                    kind: ScalarKind::Float,
+                                    multi: false
+                                },
+                            }
+                        )
+                    {
+                        return Err("expected a heap of four float texture arrays".into());
+                    }
+                    bindings.push(ShaderBindingReflection {
+                        group: br.group,
+                        binding: br.binding,
+                        visibility: stage,
+                        kind: BindingKind::TextureHeap,
+                        min_binding_size: 0,
+                    });
+                    continue;
+                }
                 let (kind, min_binding_size) = binding_kind(
                     var.space,
                     &module.types[var.ty].inner,
@@ -170,6 +195,9 @@ pub(crate) fn binding_kind(
                     match format {
                         StorageFormat::Rgba16Float => StorageTextureWriteRgba16Float,
                         StorageFormat::R32Float => StorageTextureWriteR32Float,
+                        StorageFormat::R32Uint => StorageTextureWriteR32Uint,
+                        StorageFormat::Rg16Float => StorageTextureWriteRg16Float,
+                        StorageFormat::R8Unorm => StorageTextureWriteR8Unorm,
                         StorageFormat::Rgba8Unorm => StorageTextureWriteRgba8Unorm,
                         _ => return Err(None),
                     }

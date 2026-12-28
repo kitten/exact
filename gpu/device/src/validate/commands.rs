@@ -92,6 +92,21 @@ impl<'a> Validator<'a> {
                 .get(&e.binding)
                 .ok_or("unknown binding; fix: match the layout")?;
             match (&e.resource, kind) {
+                (BindingResource::TextureHeap(views), BindingKind::TextureHeap) => {
+                    for v in views {
+                        let (.., d) = self.table.view_info(v)?;
+                        require(
+                            d.usage.contains(TextureUsage::TEXTURE_BINDING)
+                                && d.layers > 0
+                                && d.samples == SampleCount::One
+                                && !matches!(
+                                    d.format,
+                                    Format::Depth32Float | Format::R32Uint | Format::R32Float
+                                ),
+                            "texture heap requires sampled float array views",
+                        )?;
+                    }
+                }
                 (
                     BindingResource::Buffer(b, o, s),
                     BindingKind::Uniform | BindingKind::StorageRead,

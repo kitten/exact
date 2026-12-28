@@ -114,7 +114,11 @@ fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String> {
                     BindingInfo {
                         descriptor_set: b.group,
                         binding: b.binding,
-                        binding_array_size: None,
+                        binding_array_size: matches!(
+                            shader.module.types[v.ty].inner,
+                            naga::TypeInner::BindingArray { .. }
+                        )
+                        .then_some(4),
                         external_texture: false,
                     },
                 ))
@@ -125,6 +129,10 @@ fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String> {
                 Capability::Shader,
                 Capability::Float16,
                 Capability::ImageQuery,
+                Capability::StorageImageExtendedFormats,
+                Capability::ShaderNonUniform,
+                Capability::SampledImageArrayNonUniformIndexing,
+                Capability::SampledImageArrayDynamicIndexing,
                 Capability::DerivativeControl,
                 Capability::Sampled1D,
                 Capability::Image1D,

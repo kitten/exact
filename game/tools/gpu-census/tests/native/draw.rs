@@ -149,6 +149,29 @@ impl Build {
         colour.store = Store::Discard;
         (pipeline, read, colour)
     }
+    fn sampled(&mut self, layers: u32) -> Handle<TextureView> {
+        let (t, v) = self.texture(
+            Format::Rgba8Unorm,
+            TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+            SampleCount::One,
+            layers,
+        );
+        let bytes = self.bytes(&[51, 102, 153, 255].repeat(16));
+        self.cmd(Command::WriteTexture(
+            t,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            },
+            bytes,
+            16,
+            0,
+        ));
+        self.reads.push(t);
+        v
+    }
     fn resource(
         &mut self,
         entry: &BindingLayout,
@@ -181,28 +204,10 @@ impl Build {
                 ));
                 BindingResource::Sampler(h)
             }
-            BindingKind::Texture | BindingKind::TextureArray => {
-                let (t, v) = self.texture(
-                    Format::Rgba8Unorm,
-                    TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
-                    SampleCount::One,
-                    u32::from(entry.kind == BindingKind::TextureArray),
-                );
-                let bytes = self.bytes(&[51, 102, 153, 255].repeat(16));
-                self.cmd(Command::WriteTexture(
-                    t,
-                    Rect {
-                        x: 0,
-                        y: 0,
-                        width: 4,
-                        height: 4,
-                    },
-                    bytes,
-                    16,
-                    0,
-                ));
-                self.reads.push(t);
-                BindingResource::Texture(v)
+            BindingKind::Texture => BindingResource::Texture(self.sampled(0)),
+            BindingKind::TextureArray => BindingResource::Texture(self.sampled(1)),
+            BindingKind::TextureHeap => {
+                BindingResource::TextureHeap(std::array::from_fn(|_| self.sampled(1)))
             }
             BindingKind::DepthTexture => {
                 let (t, v) = self.texture(
@@ -243,10 +248,16 @@ impl Build {
             }
             BindingKind::StorageTextureWriteRgba16Float
             | BindingKind::StorageTextureWriteR32Float
+            | BindingKind::StorageTextureWriteR32Uint
+            | BindingKind::StorageTextureWriteRg16Float
+            | BindingKind::StorageTextureWriteR8Unorm
             | BindingKind::StorageTextureWriteRgba8Unorm => {
                 let format = match entry.kind {
                     BindingKind::StorageTextureWriteRgba16Float => Format::Rgba16Float,
                     BindingKind::StorageTextureWriteR32Float => Format::R32Float,
+                    BindingKind::StorageTextureWriteR32Uint => Format::R32Uint,
+                    BindingKind::StorageTextureWriteRg16Float => Format::Rg16Float,
+                    BindingKind::StorageTextureWriteR8Unorm => Format::R8Unorm,
                     _ => Format::Rgba8Unorm,
                 };
                 let (_t, v) =
@@ -523,6 +534,8 @@ pub fn changed(bytes: &[u8], f: Format) -> Result<bool, String> {
         | Format::Astc4x4UnormSrgb
         | Format::Astc8x8Unorm
         | Format::Astc8x8UnormSrgb
+        | Format::Bc4RUnorm
+        | Format::Bc5RgUnorm
         | Format::Bc7RgbaUnorm
         | Format::Bc7RgbaUnormSrgb => {
             return Err("compressed texture readback is unsupported".into());

@@ -56,6 +56,9 @@ impl WgpuDevice {
         let mut textures = BTreeMap::new();
         for (index, c) in frame.commands.iter().enumerate() {
             let refused = match c {
+                Command::CopyBlocks { .. } => Some("block copies require native Metal or Vulkan".into()),
+                Command::CreateBindGroupLayout(_, entries) if entries.iter().any(|b| b.kind == BindingKind::TextureHeap) =>
+                    Some("texture heaps require native Metal or Vulkan".into()),
                 Command::CreateBuffer(_, d) => (d.size > max_bytes).then(|| {
                     format!(
                         "{} of {} bytes exceeds the device's limit of {max_bytes} bytes; fix: put at most {max_bytes} bytes in one buffer, counting everything that shares it",

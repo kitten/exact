@@ -397,3 +397,41 @@ test('frameComputeCommands detects linked compute symbols and stays false for no
   assert(frameComputeCommands(['exact_game_plant_life::diagnostics::compute_histogram_pass']));
   assert(!frameComputeCommands(['<exact_game_render_core::producer::Registrar>::array', '<exact_game_render_core::renderer::Renderer>::draw']));
 });
+
+test('new storage formats reach the WebGPU layout', async () => {
+  const gpu = makeComputeGpu();
+  const device = new RingDevice(gpu.raw);
+  try {
+    const formats = ['R32Uint', 'Rg16Float', 'R8Unorm'];
+    const entries = formats.map((format, binding) => ({
+      binding, visibility: { name: 'Compute' }, kind: { name: 'StorageTextureWrite' + format },
+    }));
+    device.submit_bytes(1n, encodeFrame({ commands: [
+      { name: 'CreateBindGroupLayout', handle: h(1), entries },
+    ], bytes: new Uint8Array() }));
+    const replies = await drain(device);
+    assert(replies.some(r => r.body.name === 'Committed'), show(replies));
+    assert.deepEqual(gpu.layouts[0].entries.map(e => e.storageTexture.format), ['r32uint', 'rg16float', 'r8unorm']);
+  } finally { device.free(); }
+});
+
+test('BC4 and BC5 use one compressed block for a four by four mip', async () => {
+  for (const [name, format, length] of [['Bc4RUnorm', 'bc4-r-unorm', 8], ['Bc5RgUnorm', 'bc5-rg-unorm', 16]]) {
+    const gpu = makeComputeGpu(['texture-compression-bc']);
+    let texture, pitch;
+    gpu.raw.createTexture = d => { texture = d; return { destroy() {} }; };
+    gpu.raw.queue.writeTexture = (_, bytes, layout) => { pitch = layout.bytesPerRow; };
+    const device = new RingDevice(gpu.raw);
+    try {
+      device.submit_bytes(1n, encodeFrame({ commands: [
+        { name: 'CreateTexture', handle: h(1), desc: { size: { width: 4, height: 4 }, format: { name }, usage: 2, samples: { name: 'One' }, layers: 0 } },
+        { name: 'WriteTextureMip', texture: h(1), region: { x: 0, y: 0, width: 4, height: 4 },
+          bytes: { offset: 0, length }, bytes_per_row: length, layer: 0, mip: 0 },
+      ], bytes: new Uint8Array(length) }));
+      const replies = await drain(device);
+      assert(replies.some(r => r.body.name === 'Committed'), show(replies));
+      assert.equal(texture.format, format);
+      assert.equal(pitch, length);
+    } finally { device.free(); }
+  }
+});

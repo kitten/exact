@@ -106,7 +106,7 @@ impl Capabilities {
         self.0 & (1 << capability as u32) != 0
     }
 }
-variants!(Format { Rgba8Unorm=0, Rgba8UnormSrgb=1, Bgra8Unorm=2, Bgra8UnormSrgb=3, Depth32Float=4, R8Unorm=5, Rgba16Float=6, Rg16Float=7, R32Uint=8, R32Float=9, Astc4x4Unorm=10, Astc4x4UnormSrgb=11, Astc8x8Unorm=12, Astc8x8UnormSrgb=13, Bc7RgbaUnorm=14, Bc7RgbaUnormSrgb=15 });
+variants!(Format { Rgba8Unorm=0, Rgba8UnormSrgb=1, Bgra8Unorm=2, Bgra8UnormSrgb=3, Depth32Float=4, R8Unorm=5, Rgba16Float=6, Rg16Float=7, R32Uint=8, R32Float=9, Astc4x4Unorm=10, Astc4x4UnormSrgb=11, Astc8x8Unorm=12, Astc8x8UnormSrgb=13, Bc7RgbaUnorm=14, Bc7RgbaUnormSrgb=15, Bc4RUnorm=16, Bc5RgUnorm=17 });
 impl Format {
     pub fn bytes_per_pixel(&self) -> u32 {
         match self {
@@ -119,14 +119,17 @@ impl Format {
     pub const fn block_size(&self) -> (u32, u32) {
         use Format::*;
         match self {
-            Astc4x4Unorm | Astc4x4UnormSrgb | Bc7RgbaUnorm | Bc7RgbaUnormSrgb => (4, 4),
+            Astc4x4Unorm | Astc4x4UnormSrgb | Bc4RUnorm | Bc5RgUnorm | Bc7RgbaUnorm
+            | Bc7RgbaUnormSrgb => (4, 4),
             Astc8x8Unorm | Astc8x8UnormSrgb => (8, 8),
             _ => (1, 1),
         }
     }
     /// Encoded bytes per block (`bytes_per_pixel()` for uncompressed formats, `16` for ASTC/BC7).
     pub fn bytes_per_block(&self) -> u32 {
-        if self.is_compressed() {
+        if *self == Self::Bc4RUnorm {
+            8
+        } else if self.is_compressed() {
             16
         } else {
             self.bytes_per_pixel()
@@ -141,7 +144,9 @@ impl Format {
             Astc4x4Unorm | Astc4x4UnormSrgb | Astc8x8Unorm | Astc8x8UnormSrgb => {
                 Some(Capability::TextureCompressionAstc)
             }
-            Bc7RgbaUnorm | Bc7RgbaUnormSrgb => Some(Capability::TextureCompressionBc),
+            Bc4RUnorm | Bc5RgUnorm | Bc7RgbaUnorm | Bc7RgbaUnormSrgb => {
+                Some(Capability::TextureCompressionBc)
+            }
             _ => None,
         }
     }
@@ -171,7 +176,7 @@ variants!(BlendOp { Add=0, Subtract=1, ReverseSubtract=2, Min=3, Max=4 });
 variants!(AddressMode { ClampToEdge=0, Repeat=1, MirrorRepeat=2 });
 variants!(Filter { Nearest=0, Linear=1 });
 variants!(Stages { Vertex=0, Fragment=1, VertexFragment=2, Compute=3 });
-variants!(BindingKind { Uniform=0, StorageRead=1, Texture=2, Sampler=3, DepthTexture=4, ComparisonSampler=5, TextureArray=6, StorageReadWrite=7, StorageTextureWriteRgba16Float=8, StorageTextureWriteR32Float=9, StorageTextureWriteRgba8Unorm=10, TextureUnfilterable=11, TextureUint=12 });
+variants!(BindingKind { Uniform=0, StorageRead=1, Texture=2, Sampler=3, DepthTexture=4, ComparisonSampler=5, TextureArray=6, StorageReadWrite=7, StorageTextureWriteRgba16Float=8, StorageTextureWriteR32Float=9, StorageTextureWriteRgba8Unorm=10, TextureUnfilterable=11, TextureUint=12, TextureHeap=13, StorageTextureWriteR32Uint=14, StorageTextureWriteRg16Float=15, StorageTextureWriteR8Unorm=16 });
 variants!(ColorLoad { Load=0, Clear(value: [Scalar;4])=1 });
 variants!(DepthLoad { Load=0, Clear(value: Scalar)=1 });
 variants!(Store { Store=0, Discard=1 });
@@ -282,7 +287,17 @@ record!(BindingLayout {
     visibility: Stages,
     kind: BindingKind
 });
-variants!(BindingResource { Buffer(handle:Handle<Buffer>, offset:u64, size:u64)=0, Texture(view:Handle<TextureView>)=1, Sampler(handle:Handle<Sampler>)=2 });
+variants!(BindingResource { Buffer(handle:Handle<Buffer>, offset:u64, size:u64)=0, Texture(view:Handle<TextureView>)=1, Sampler(handle:Handle<Sampler>)=2, TextureHeap(views:[Handle<TextureView>;4])=3 });
+
+impl BindingResource {
+    pub fn sampled_views(&self) -> &[Handle<TextureView>] {
+        match self {
+            Self::Texture(view) => std::slice::from_ref(view),
+            Self::TextureHeap(views) => views,
+            _ => &[],
+        }
+    }
+}
 record!(Binding {
     binding: u32,
     resource: BindingResource
@@ -374,7 +389,8 @@ variants!(
     EndComputePass=37,
     ReadBuffer {buffer:Handle<Buffer>, offset:u64, size:u64, into:ReadbackId}=38,
     CreateTextureViewMip {handle:Handle<TextureView>, texture:Handle<Texture>, base_mip:u32, mip_count:u32}=39,
-    CreateAnisotropicSampler(handle:Handle<Sampler>, desc:SamplerDesc, anisotropy:u8)=40
+    CreateAnisotropicSampler(handle:Handle<Sampler>, desc:SamplerDesc, anisotropy:u8)=40,
+    CopyBlocks {source:Handle<Buffer>, target:Handle<Texture>}=41
 });
 record!(Frame { commands:Vec<Command>, bytes:Vec<u8> });
 macro_rules! copies { ($($t:ty),*) => { $(impl Copy for $t {})* }; }

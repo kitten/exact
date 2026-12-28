@@ -7,10 +7,19 @@ pub(super) fn prepare_compute_pipeline(
     d: &ComputePipelineDesc,
     variant: &BakedMetalVariant,
     libraries: &[Obj<dyn MTLLibrary>],
+    program: Option<&PageMesh>,
     minimums: validate::BindingSizes,
 ) -> Result<ComputeState, String> {
+    let name = arena(frame, d.entry)?;
+    let selected = if let Some(p) = program
+        && name == p.bin.as_bytes()
+    {
+        p.mesh_bin.as_bytes()
+    } else {
+        name
+    };
     let held = variant
-        .stage(arena(frame, d.entry)?, Stages::Compute)
+        .stage(selected, Stages::Compute)
         .ok_or("missing Metal compute stage map")?;
     let (slots, library) = (held.slots, &libraries[held.library]);
     let function = library

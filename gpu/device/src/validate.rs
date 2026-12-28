@@ -630,6 +630,22 @@ impl<'a> Validator<'a> {
                 self.pass_extent = None;
                 self.pass_reads.clear();
             }
+            CopyBlocks { source, target } => {
+                let d = self.table.texture(target)?;
+                let row = d.format.row_bytes(d.size.width);
+                require(
+                    d.usage.contains(TextureUsage::COPY_DST)
+                        && d.format.is_compressed()
+                        && d.layers == 1
+                        && d.samples == SampleCount::One
+                        && row.is_multiple_of(256),
+                    "block copies require a single-layer compressed destination and aligned rows",
+                )?;
+                let len = row
+                    .checked_mul(u64::from(d.format.block_rows(d.size.height)))
+                    .ok_or("block copy overflow")?;
+                self.table.buffer(source, BufferUsage::COPY_SRC, 0, len)?;
+            }
             CopyTexture {
                 source,
                 region: r,
@@ -772,12 +788,14 @@ impl<'a> Validator<'a> {
                     BindingResource::Sampler(h) => {
                         self.table.get(Kind::Sampler, h)?;
                     }
-                    BindingResource::Texture(v) => {
-                        let t = self.table.view(v)?;
-                        require(
-                            self.pass_reads.contains(&t),
-                            "undeclared sampled texture; fix: add texture to pass reads",
-                        )?;
+                    BindingResource::Texture(_) | BindingResource::TextureHeap(_) => {
+                        for v in entry.resource.sampled_views() {
+                            let t = self.table.view(v)?;
+                            require(
+                                self.pass_reads.contains(&t),
+                                "undeclared sampled texture; fix: add texture to pass reads",
+                            )?;
+                        }
                     }
                 }
             }

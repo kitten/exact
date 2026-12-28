@@ -135,6 +135,30 @@ impl<'a> Recording<'a> {
                     );
                     count.upload_bytes(len as u64);
                 }
+                CopyBlocks { source, target } => {
+                    let src = r.buffer(source.index);
+                    let dst = r.texture(target.index);
+                    let range = dst.range(0, 1, 0, 1);
+                    self.access.define(encoder, count, target.index, dst, range);
+                    self.access.buffer(source.index, src, TRANSFER_READ, false);
+                    self.access.image(
+                        target.index,
+                        dst,
+                        range,
+                        Layout::TRANSFER_DST_OPTIMAL,
+                        TRANSFER_WRITE,
+                        true,
+                    );
+                    self.access.flush(encoder, count);
+                    let Size { width, height } = dst.desc.size;
+                    let rect = Rect {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    };
+                    encoder.write_image(src, dst.raw.allocated(), copy(dst, 0, &rect, 0, 0));
+                }
                 CopyTexture {
                     source,
                     region: area,
@@ -491,7 +515,12 @@ impl<'a> Recording<'a> {
             let span = self
                 .transfers
                 .reserve(&encoder.cx, belt, len, align, count)?;
-            self.transfers.write(span).as_chunks_mut().0.fill(*block);
+            let data = self.transfers.write(span);
+            if matches!(format, Format::Bc4RUnorm | Format::Bc5RgUnorm) {
+                data.fill(0);
+            } else {
+                data.as_chunks_mut().0.fill(*block);
+            }
             self.transfers.prepare(span, encoder, count);
             let area = Rect {
                 x: 0,
@@ -682,6 +711,7 @@ fn records_commands(command: &Command) -> bool {
         | Command::BeginComputePass(..)
         | Command::ReadTexture { .. }
         | Command::ReadBuffer { .. }
+        | Command::CopyBlocks { .. }
         | Command::CopyTexture { .. }
         | Command::Present { .. } => true,
         _ => false,
