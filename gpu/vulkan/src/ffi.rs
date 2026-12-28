@@ -19,14 +19,13 @@ pub(super) use commands::{Encoder, OwnedEncoder};
 #[cfg(feature = "borrowed-presentation")]
 pub(crate) mod borrowed;
 mod copies;
-mod pages;
-pub use pages::PageMesh;
 mod encode;
 #[cfg(test)]
 mod layer_fault;
 #[cfg(target_os = "android")]
 pub(super) mod layer_memory;
 mod legacy_barriers;
+mod mesh_pipeline;
 #[cfg(target_os = "android")]
 pub(super) mod pacing;
 mod pipelines;
@@ -83,7 +82,7 @@ pub(super) type Result<T> = std::result::Result<T, vk::Result>;
 pub(super) type Diagnostics = Mutex<Vec<String>>;
 
 struct Instance {
-    program: Option<&'static crate::PageMesh>,
+    program: Option<&'static crate::MeshProgram>,
     #[cfg(feature = "runtime-creation")]
     external: bool,
     api: u32,
@@ -367,7 +366,8 @@ pub(super) struct Context {
     fences: [vk::Fence; 3],
     memory: RefCell<Option<MemoryPools>>,
     extensions: Extensions,
-    pub(crate) page_mesh: Option<ext::mesh_shader::Device>,
+    counted: khr::draw_indirect_count::Device,
+    pub(crate) mesh_api: Option<ext::mesh_shader::Device>,
     pub profile: Profile,
     pub sampled_indexing: bool,
     pub extended_storage: bool,
@@ -561,7 +561,8 @@ impl Context {
         let extensions = Extensions::load(a.profile, &instance.raw, &raw);
         let wsi = platform.map(|_| swapchain::Wsi::new(&instance, &raw, &a));
         let mut device = Self {
-            page_mesh: mesh.then(|| ext::mesh_shader::Device::new(&instance.raw, &raw)),
+            counted: khr::draw_indirect_count::Device::new(&instance.raw, &raw),
+            mesh_api: mesh.then(|| ext::mesh_shader::Device::new(&instance.raw, &raw)),
             wsi,
             instance,
             queue,
@@ -688,6 +689,7 @@ impl Context {
         &self,
         format: vk::Format,
         usage: vk::ImageUsageFlags,
+        ty: vk::ImageType,
     ) -> Result<vk::ImageFormatProperties> {
         // SAFETY: The physical device and format belong to this instance and match create_image.
         let limits = unsafe {
@@ -696,7 +698,7 @@ impl Context {
                 .get_physical_device_image_format_properties(
                     self.physical,
                     format,
-                    vk::ImageType::TYPE_2D,
+                    ty,
                     vk::ImageTiling::OPTIMAL,
                     usage,
                     vk::ImageCreateFlags::empty(),
@@ -722,6 +724,25 @@ impl<M: crate::Mode> crate::GraphicsQueue<M> {
         artifacts: Vec<exact_gpu_manifest::vulkan::BakedVulkanShader>,
     ) -> std::result::Result<(), String> {
         self.register(artifacts)
+    }
+
+    /// Register a new key for the same modules with pipeline specialization values.
+    ///
+    /// # Safety
+    /// The shader must satisfy register_shaders and declare matching scalar
+    /// types for the supplied IDs. The specialized module must remain valid.
+    pub unsafe fn register_specialized(
+        &mut self,
+        mut artifact: exact_gpu_manifest::vulkan::BakedVulkanShader,
+        constants: &exact_gpu_manifest::PipelineConstants,
+    ) -> std::result::Result<(), String> {
+        artifact.verify()?;
+        artifact.reflection.key = constants.key(artifact.reflection.key);
+        artifact.manifest_sha256 = artifact.digest();
+        self.install(
+            vec![artifact],
+            crate::resources::Specialization::new(constants),
+        )
     }
 
     /// Registers the validated artifact identified by an independent build-time pin.

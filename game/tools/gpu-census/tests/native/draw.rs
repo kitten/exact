@@ -149,13 +149,12 @@ impl Build {
         colour.store = Store::Discard;
         (pipeline, read, colour)
     }
-    fn sampled(&mut self, layers: u32) -> Handle<TextureView> {
-        let (t, v) = self.texture(
-            Format::Rgba8Unorm,
+    fn sampled(&mut self, shape: TextureShape) -> Handle<TextureView> {
+        let (usage, layers) = texture_shape(
+            shape,
             TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
-            SampleCount::One,
-            layers,
         );
+        let (t, v) = self.texture(Format::Rgba8Unorm, usage, SampleCount::One, layers);
         let bytes = self.bytes(&[51, 102, 153, 255].repeat(16));
         self.cmd(Command::WriteTexture(
             t,
@@ -204,11 +203,14 @@ impl Build {
                 ));
                 BindingResource::Sampler(h)
             }
-            BindingKind::Texture => BindingResource::Texture(self.sampled(0)),
-            BindingKind::TextureArray => BindingResource::Texture(self.sampled(1)),
-            BindingKind::TextureHeap => {
-                BindingResource::TextureHeap(std::array::from_fn(|_| self.sampled(1)))
+            BindingKind::Texture => BindingResource::Texture(self.sampled(TextureShape::D2)),
+            BindingKind::Texture3d => BindingResource::Texture(self.sampled(TextureShape::Volume)),
+            BindingKind::TextureArray => {
+                BindingResource::Texture(self.sampled(TextureShape::Array))
             }
+            BindingKind::TextureHeap => BindingResource::TextureHeap(std::array::from_fn(|_| {
+                self.sampled(TextureShape::Array)
+            })),
             BindingKind::DepthTexture => {
                 let (t, v) = self.texture(
                     Format::Depth32Float,
@@ -226,13 +228,12 @@ impl Build {
                 self.reads.push(t);
                 BindingResource::Texture(v)
             }
-            BindingKind::TextureUnfilterable => {
-                let (t, v) = self.texture(
-                    Format::R32Float,
+            BindingKind::TextureUnfilterable | BindingKind::Texture3dUnfilterable => {
+                let (usage, layers) = texture_shape(
+                    entry.kind.texture_shape(),
                     TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
-                    SampleCount::One,
-                    0,
                 );
+                let (t, v) = self.texture(Format::R32Float, usage, SampleCount::One, layers);
                 self.reads.push(t);
                 BindingResource::Texture(v)
             }
@@ -251,20 +252,28 @@ impl Build {
             | BindingKind::StorageTextureWriteR32Uint
             | BindingKind::StorageTextureWriteRg16Float
             | BindingKind::StorageTextureWriteR8Unorm
+            | BindingKind::StorageTexture3dWriteRgba16Float
+            | BindingKind::StorageTexture3dWriteR32Float
+            | BindingKind::StorageTexture3dWriteRgba8Unorm
+            | BindingKind::StorageTextureArrayWriteRgba16Float
+            | BindingKind::StorageTextureArrayWriteR32Float
+            | BindingKind::StorageTextureArrayWriteRgba8Unorm
             | BindingKind::StorageTextureWriteRgba8Unorm => {
-                let format = match entry.kind {
-                    BindingKind::StorageTextureWriteRgba16Float => Format::Rgba16Float,
-                    BindingKind::StorageTextureWriteR32Float => Format::R32Float,
-                    BindingKind::StorageTextureWriteR32Uint => Format::R32Uint,
-                    BindingKind::StorageTextureWriteRg16Float => Format::Rg16Float,
-                    BindingKind::StorageTextureWriteR8Unorm => Format::R8Unorm,
-                    _ => Format::Rgba8Unorm,
-                };
-                let (_t, v) =
-                    self.texture(format, TextureUsage::STORAGE_BINDING, SampleCount::One, 0);
+                let (usage, layers) =
+                    texture_shape(entry.kind.texture_shape(), TextureUsage::STORAGE_BINDING);
+                let format = entry.kind.storage_format().expect("storage texture");
+                let (_, v) = self.texture(format, usage, SampleCount::One, layers);
                 BindingResource::Texture(v)
             }
         }
+    }
+}
+
+fn texture_shape(shape: TextureShape, usage: TextureUsage) -> (TextureUsage, u32) {
+    match shape {
+        TextureShape::D2 => (usage, 0),
+        TextureShape::Array => (usage, 1),
+        TextureShape::Volume => (usage | TextureUsage::VOLUME, 1),
     }
 }
 

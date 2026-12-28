@@ -74,7 +74,7 @@ impl WgpuDevice {
                 Command::CreateTexture(h, d) | Command::CreateMipTexture(h, d, _) => {
                     textures.insert(h.index, d);
                     let limit = limits.max_texture_array_layers;
-                    if d.layers > limit {
+                    if d.array_layers() > limit {
                         return Err(Refusal {
                             command_index: index as u32,
                             reason: format!(
@@ -97,8 +97,8 @@ impl WgpuDevice {
                         });
                     }
                     let Size { width, height } = d.size;
-                    let side = limits.max_texture_dimension_2d;
-                    (width.max(height) > side).then(|| {
+                    let side = if d.shape()==TextureShape::Volume {limits.max_texture_dimension_3d} else {limits.max_texture_dimension_2d};
+                    (width.max(height).max(d.depth(0)) > side).then(|| {
                         format!(
                             "texture of {width}x{height} pixels exceeds the device's limit of {side} pixels per side; fix: make each side at most {side} pixels"
                         )
