@@ -25,7 +25,10 @@ mod host;
 pub use host::HostLayer;
 mod indirect;
 mod pages;
+mod planner;
+mod submission;
 pub use pages::PageMesh;
+pub use submission::MetalSubmission;
 #[cfg(debug_assertions)]
 mod memory;
 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -172,7 +175,7 @@ pub struct MetalDevice {
     adapter: AdapterIdentity,
     queue: Obj<dyn MTLCommandQueue>,
     page_mesh: Option<&'static PageMesh>,
-    auxiliary_entries: &'static [&'static str],
+    async_compute: Option<fn(&str) -> bool>,
     completion: Option<fn(SubmissionId, u64)>,
     auxiliary_queue: Option<Obj<dyn MTLCommandQueue>>,
     event: Obj<dyn MTLSharedEvent>,
@@ -193,7 +196,7 @@ pub struct MetalDevice {
     /// The submission being encoded, which a presented handler records.
     submitting: SubmissionId,
     measure_elapsed: bool,
-    last_elapsed: Option<(SubmissionId, u64)>,
+    measurements: VecDeque<MetalSubmission>,
     feedback: feedback::Feedback,
     serial: u64,
     flight: VecDeque<InFlight>,
@@ -297,7 +300,7 @@ impl MetalDevice {
             Ok(Self {
                 auxiliary_queue: None,
                 page_mesh: None,
-                auxiliary_entries: &[],
+                async_compute: None,
                 completion: None,
                 raw,
                 adapter,
@@ -319,7 +322,7 @@ impl MetalDevice {
                 scaler: None,
                 submitting: SubmissionId(0),
                 measure_elapsed: false,
-                last_elapsed: None,
+                measurements: VecDeque::new(),
                 feedback: Default::default(),
                 serial: 0,
                 flight: VecDeque::new(),
@@ -472,16 +475,11 @@ impl MetalDevice {
         }
         self.table.detach(surface);
     }
-    /// Schedule selected compute passes on a second queue when available.
-    /// Entries must only publish private textures through declared writes.
-    /// Keep their inputs immutable until the first consumer joins each pass.
-    pub fn set_independent_compute(&mut self, entries: &'static [&'static str]) {
-        self.auxiliary_entries = entries;
-        self.auxiliary_queue = if entries.is_empty() {
-            None
-        } else {
-            self.raw.newCommandQueue()
-        };
+    /// Nominate compute entries for overlap. The planner checks all pipelines
+    /// in a pass and joins before the first conflicting use. None selects one queue.
+    pub fn set_async_compute(&mut self, select: Option<fn(&str) -> bool>) {
+        self.async_compute = select;
+        self.auxiliary_queue = select.and_then(|_| self.raw.newCommandQueue());
     }
 
     /// Wait for final timestamps at retirement and report each duration in nanoseconds.
@@ -493,17 +491,6 @@ impl MetalDevice {
     /// The two identity words preserve Metal’s complete 64-bit registry ID.
     pub fn adapter_identity(&self) -> AdapterIdentity {
         self.adapter.clone()
-    }
-    /// Opt in for offline captures only. The shared event can signal before
-    /// Metal makes command-buffer timestamps available.
-    pub fn measure_gpu_elapsed(&mut self, enabled: bool) {
-        self.measure_elapsed = enabled;
-        self.last_elapsed = None;
-    }
-    pub fn gpu_elapsed_ns(&self, submission: SubmissionId) -> Option<u64> {
-        self.last_elapsed
-            .filter(|&(id, _)| id == submission)
-            .map(|(_, ns)| ns)
     }
     pub fn current_allocated_size(&self) -> Result<u64, String> {
         ffi::native("read allocated bytes", || {
@@ -663,8 +650,9 @@ impl MetalDevice {
                 self.thread.host.then(|| self.raw.clone()),
             )?;
             next.page_mesh = self.page_mesh;
-            next.set_independent_compute(self.auxiliary_entries);
+            next.set_async_compute(self.async_compute);
             next.completion = self.completion;
+            next.measure_elapsed = self.measure_elapsed;
             for (v, libraries) in self.shaders.values() {
                 next.install(vec![v.clone()], libraries.constants.clone())?;
             }
@@ -940,7 +928,7 @@ impl MetalDevice {
                         .event
                         .waitUntilSignaledValue_timeoutMS(oldest.serial, 20)
                 {
-                    if oldest.cmd.status() == MTLCommandBufferStatus::Error {
+                    if oldest.failed().is_some() {
                         break;
                     }
                     if std::time::Instant::now() >= limit {
@@ -952,6 +940,16 @@ impl MetalDevice {
                         break;
                     }
                 }
+            }
+            // The completion event can precede the final command-buffer
+            // timestamps. Do not refuse a fourth measured frame in that gap.
+            if (self.measure_elapsed || self.completion.is_some())
+                && self.flight.len() >= 3
+                && let Some(oldest) = self.flight.front()
+                && self.event.signaledValue() >= oldest.serial
+                && oldest.failed().is_none()
+            {
+                oldest.wait_for_timestamps();
             }
             self.reap(inspection).map_err(fail)?;
             if self.lost {
@@ -989,7 +987,7 @@ impl MetalDevice {
             cmd.encodeSignalEvent_value(ProtocolObject::from_ref(&*self.event), serial);
             self.count.events_signaled(1);
             // No auxiliary submission can escape a failed frame encode.
-            for auxiliary in transfers.auxiliary.drain(..) {
+            if let Some(auxiliary) = &transfers.auxiliary {
                 auxiliary.commit();
                 self.count.command_buffers_committed(1);
             }
@@ -1126,14 +1124,15 @@ impl MetalDevice {
             );
             #[cfg(not(debug_assertions))]
             let (forced_background, forced) = (false, false);
-            if forced_background || forced || f.cmd.status() == MTLCommandBufferStatus::Error {
+            let failed = f.failed();
+            if forced_background || forced || failed.is_some() {
                 // A seeded background refusal is the error Metal gives, read by the same classifier.
                 let failure = ffi::native("describe command buffer failure", || {
                     #[cfg(debug_assertions)]
                     if forced_background {
                         return ffi::command_buffer_error(Some(&ffi::background_refusal()));
                     }
-                    ffi::command_buffer_error(f.cmd.error().as_deref())
+                    ffi::command_buffer_error(failed.unwrap_or(&f.cmd).error().as_deref())
                 });
                 match failure {
                     Ok(ffi::CommandBufferFailure::BackgroundNotPermitted(detail)) => {
@@ -1154,13 +1153,9 @@ impl MetalDevice {
             if f.serial > completed {
                 break;
             }
-            if self.measure_elapsed {
-                if f.cmd.status() != MTLCommandBufferStatus::Completed {
-                    break;
-                }
-                let seconds = f.cmd.GPUEndTime() - f.cmd.GPUStartTime();
-                self.last_elapsed = (seconds.is_finite() && seconds > 0.0)
-                    .then_some((id, (seconds * 1e9).round() as u64));
+            let measuring = self.measure_elapsed || self.completion.is_some();
+            if measuring && !f.complete() {
+                break;
             }
             let base = self.replies.len();
             let generation = self.table.generation;
@@ -1182,12 +1177,8 @@ impl MetalDevice {
                 snap.finish();
             }
             let mut flight = self.flight.pop_front().unwrap();
-            if let Some(report) = self.completion {
-                flight.cmd.waitUntilCompleted();
-                report(
-                    id,
-                    ((flight.cmd.GPUEndTime() - flight.cmd.GPUStartTime()) * 1e9).round() as u64,
-                );
+            if measuring {
+                self.record(&flight);
             }
             if let (Some(ts), Some(sub)) =
                 (&mut self.timestamps, flight.transfers.timestamps.take())

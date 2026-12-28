@@ -158,11 +158,11 @@ pub(crate) fn compute_set_buffer(
 pub(crate) fn compute_set_bytes<T: Copy>(
     enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     slot: usize,
-    value: &T,
+    value: &[T],
 ) {
-    let bytes = std::mem::size_of::<T>();
+    let bytes = size_of_val(value);
     assert!(bytes > 0 && bytes <= 4096);
-    let ptr = NonNull::from(value).cast();
+    let ptr = NonNull::from(&value[0]).cast();
     // SAFETY: Metal copies `bytes` immediately from the live `value` reference.
     unsafe { enc.setBytes_length_atIndex(ptr, bytes, slot) };
 }
