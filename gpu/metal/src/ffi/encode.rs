@@ -239,6 +239,26 @@ pub(crate) fn bind(enc: &Encoder, vertex: bool, slot: u8, b: &Bound) {
         match (b, vertex) {
             (Bound::Buffer(b, o, _), true) => enc.setVertexBuffer_offset_atIndex(Some(b), *o, s),
             (Bound::Buffer(b, o, _), false) => enc.setFragmentBuffer_offset_atIndex(Some(b), *o, s),
+            (Bound::Heap(textures, ids), vertex) => {
+                let stage = if vertex {
+                    MTLRenderStages::Vertex
+                } else {
+                    MTLRenderStages::Fragment
+                };
+                for tex in textures {
+                    enc.useResource_usage_stages(
+                        ProtocolObject::from_ref(&**tex),
+                        MTLResourceUsage::Read,
+                        stage,
+                    );
+                }
+                let ptr = NonNull::from(&ids[0]).cast();
+                if vertex {
+                    enc.setVertexBytes_length_atIndex(ptr, size_of_val(ids), s);
+                } else {
+                    enc.setFragmentBytes_length_atIndex(ptr, size_of_val(ids), s);
+                }
+            }
             (Bound::Texture(t), true) => enc.setVertexTexture_atIndex(Some(t), s),
             (Bound::Texture(t), false) => enc.setFragmentTexture_atIndex(Some(t), s),
             (Bound::Sampler(t), true) => enc.setVertexSamplerState_atIndex(Some(t), s),

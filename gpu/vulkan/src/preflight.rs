@@ -282,6 +282,19 @@ impl<'a> Preflight<'a> {
                     "unknown Vulkan shader key; fix: register the baked shader before creating its module",
                 )?;
                 check_shader_capabilities(&shader.artifact, self.caps)?;
+                if !self.cx.extended_storage
+                    && shader.artifact.reflection.entries.iter().any(|e| {
+                        e.bindings.iter().any(|b| {
+                            matches!(
+                                b.kind,
+                                BindingKind::StorageTextureWriteRg16Float
+                                    | BindingKind::StorageTextureWriteR8Unorm
+                            )
+                        })
+                    })
+                {
+                    return Err("Vulkan shaderStorageImageExtendedFormats unavailable".into());
+                }
                 self.modules.insert(h.index, *key);
             }
             CreateBuffer(h, d) => {
@@ -309,6 +322,11 @@ impl<'a> Preflight<'a> {
                     match entry.resource {
                         BindingResource::Buffer(_, offset, size) => {
                             binding(kind, offset, size, limits)?
+                        }
+                        BindingResource::TextureHeap(_) => {
+                            if !self.cx.sampled_indexing {
+                                return Err("sampled image non-uniform indexing unavailable".into());
+                            }
                         }
                         BindingResource::Texture(v) => {
                             let desc = view.attachment(&v)?;
@@ -626,14 +644,16 @@ impl Preflight<'_> {
                         let (compare, filtered) = self.sampler(s.index);
                         linear |= filtered && !compare;
                     }
-                    BindingResource::Texture(v) => {
-                        let format = view.attachment(&v)?.format;
-                        if !self
-                            .formats
-                            .optimal(cv::format(format))
-                            .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
-                        {
-                            unfiltered = Some(format);
+                    BindingResource::Texture(_) | BindingResource::TextureHeap(_) => {
+                        for v in b.resource.sampled_views() {
+                            let format = view.attachment(v)?.format;
+                            if !self
+                                .formats
+                                .optimal(cv::format(format))
+                                .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
+                            {
+                                unfiltered = Some(format);
+                            }
                         }
                     }
                     BindingResource::Buffer(..) => {}
