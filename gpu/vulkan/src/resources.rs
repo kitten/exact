@@ -99,13 +99,17 @@ impl Specialization {
         let mut data = Vec::new();
         let mut entries = Vec::new();
         for (id, value) in constants.values() {
+            let offset = data.len();
+            // Vulkan bool constants use VkBool32.
+            match value {
+                exact_gpu_manifest::ConstantValue::F16(bits) => data.extend(bits.to_ne_bytes()),
+                _ => data.extend(value.bits().to_ne_bytes()),
+            }
             entries.push(vk::SpecializationMapEntry {
                 constant_id: u32::from(id),
-                offset: data.len() as u32,
-                size: 4,
+                offset: offset as u32,
+                size: data.len() - offset,
             });
-            // Vulkan bool constants use VkBool32.
-            data.extend(value.bits().to_ne_bytes());
         }
         Some(Arc::new(Self { entries, data }))
     }
@@ -684,6 +688,7 @@ const PIPELINE_BATCH: usize = 8;
 /// A pipeline's create record as plain data of its own, which any thread assembles and
 /// compiles: it borrows nothing of the frame or the device.
 struct Prepared {
+    coarse: bool,
     constants: Option<Arc<Specialization>>,
     desc: PipelineDesc,
     stages: Vec<(vk::ShaderStageFlags, vk::ShaderModule, CString)>,
@@ -757,6 +762,7 @@ impl Prepared {
         #[cfg(all(test, feature = "corpus"))]
         let fresh = probe::words(&stages, shader);
         let prepared = Self {
+            coarse: false,
             constants: shader.constants.clone(),
             desc: desc.clone(),
             stages,
@@ -926,6 +932,17 @@ impl Prepared {
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
             .layout(self.layout);
+        let mut rate = vk::PipelineFragmentShadingRateStateCreateInfoKHR::default()
+            .fragment_size(vk::Extent2D {
+                width: 2,
+                height: 2,
+            })
+            .combiner_ops([vk::FragmentShadingRateCombinerOpKHR::KEEP; 2]);
+        let info = if self.coarse {
+            info.push_next(&mut rate)
+        } else {
+            info
+        };
         let info = if let Some(pass) = self.pass {
             info.render_pass(pass)
         } else {
@@ -1128,7 +1145,12 @@ impl<M: Mode> GraphicsQueue<M> {
                         .map_err(ffi::Error::from);
                     let prepared = pass.and_then(|pass| {
                         let shader = r.shader(d.shader.index);
-                        Prepared::new(frame, d, shader, layout.raw.raw, pass, feedback)
+                        let (mut job, minimums) =
+                            Prepared::new(frame, d, shader, layout.raw.raw, pass, feedback)?;
+                        let entry = cx.rate_entry();
+                        job.coarse =
+                            crate::rate::pipeline(cv::samples(d.samples), &job.stages, entry);
+                        Ok((job, minimums))
                     });
                     match prepared {
                         Ok((job, minimums)) => pending.push(Pending {
@@ -1427,15 +1449,25 @@ fn probe_made<W: crate::presentation_mode::Warmth>(
 #[test]
 fn specialization_offsets_and_boolean_width() {
     use exact_gpu_manifest::{ConstantValue, PipelineConstants};
-    let constants =
-        PipelineConstants::new(&[(5, ConstantValue::I32(-3)), (2, ConstantValue::Bool(true))])
-            .unwrap();
+    let constants = PipelineConstants::new(&[
+        (5, ConstantValue::I32(-3)),
+        (3, ConstantValue::F16(0x3800)),
+        (2, ConstantValue::Bool(true)),
+    ])
+    .unwrap();
     let data = Specialization::new(&constants).unwrap();
     let info = data.info();
-    assert_eq!((info.map_entry_count, info.data_size), (2, 8));
+    assert_eq!((info.map_entry_count, info.data_size), (3, 10));
     assert_eq!(data.entries[1].offset, 4);
+    assert_eq!(data.entries[1].size, 2);
+    assert_eq!(data.entries[2].offset, 6);
     assert_eq!(
         data.data,
-        [1u32.to_ne_bytes(), (-3i32).to_ne_bytes()].concat()
+        [
+            &1u32.to_ne_bytes()[..],
+            &0x3800u16.to_ne_bytes(),
+            &(-3i32).to_ne_bytes()
+        ]
+        .concat()
     );
 }

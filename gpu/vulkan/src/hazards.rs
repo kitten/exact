@@ -407,7 +407,6 @@ pub(super) const SAMPLED: Scope = Scope(SHADER_STAGES, Access::SHADER_SAMPLED_RE
 pub(super) const COMPUTE_SAMPLED: Scope = Scope(Stage::COMPUTE_SHADER, Access::SHADER_SAMPLED_READ);
 pub(super) const COMPUTE_STORAGE_WRITE: Scope =
     Scope(Stage::COMPUTE_SHADER, Access::SHADER_STORAGE_WRITE);
-#[cfg(test)]
 pub(super) const COMPUTE_STORAGE_RW: Scope = Scope(
     Stage::COMPUTE_SHADER,
     Access::from_raw(Access::SHADER_STORAGE_READ.as_raw() | Access::SHADER_STORAGE_WRITE.as_raw()),
