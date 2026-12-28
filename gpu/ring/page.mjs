@@ -20,7 +20,7 @@ async function request() {
   if(!navigator.gpu)throw Error('WebGPU unavailable; fix: enable WebGPU in a supported secure browser');
   const adapter=await navigator.gpu.requestAdapter();
   if(!adapter)throw Error('WebGPU adapter unavailable; fix: enable a hardware adapter');
-  const desc=webGpuDeviceDescriptor(adapter,gpuTimestamps?['texture-compression-astc','texture-compression-bc','timestamp-query']:['texture-compression-astc','texture-compression-bc']);
+  const desc=webGpuDeviceDescriptor(adapter,gpuTimestamps?['texture-formats-tier1','texture-compression-astc','texture-compression-bc','timestamp-query']:['texture-formats-tier1','texture-compression-astc','texture-compression-bc']);
   const device=await adapter.requestDevice(desc);
   return device;
 }
