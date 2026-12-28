@@ -50,10 +50,20 @@ crates forbid unsafe code and declare no Cargo features.
 - An execution error after shared validation is a `Fault`, with its command index
   when known. It identifies a gap to fix in shared validation, not a transactional
   refusal. Readback mapping errors are faults too.
-- A texture with a nonzero `layers` is an array of that many layers: every view of it is an array view, bound
-  only where a layout declares `TextureArray`, and a write names its layer. An array
-  is sampled, single-sample colour, never an attachment, a readback or a present.
-  Both executors refuse more layers than the adapter allows, naming its limit.
+- A nonzero `layers` gives the layer count for an array or the base depth for
+  a texture with `VOLUME`. Array layers stay constant across mips. Volume depth
+  halves down to one. Both use single-sample colour views for sampling or
+  storage writes. Select a binding that matches the shape, even at depth one.
+- For extended 2D storage formats, check `WgpuDevice::supports_storage_write`,
+  `RingDevice.supportsStorageWrite('Rg16Float')` or the Vulkan adapter's
+  `supports_extended_storage_formats()` before selecting a shader. The
+  browser ring requests `texture-formats-tier1` where available. The Rust
+  wasm executor refuses both extended formats with its current wgpu version.
+  Choose a wider format and matching shader on devices without support.
+- Use `CopyBlocks` for the base level of a 2D texture or single-layer array.
+  `CopyBlockRegion` takes a mip, layer, texel rectangle, aligned buffer offset
+  and a 256-byte aligned row pitch. The source buffer must have `COPY_SRC`
+  and the compressed texture must have `COPY_DST`.
 - Passes declare sampled textures, including those referenced by bind groups.
   Attachments cannot also be sampled. Depth uses a zero clear and GreaterEqual
   comparison, with larger depths nearer the viewer. The only depth format is
@@ -186,6 +196,14 @@ can coexist. Each `.stats` file records bytes, source lines or SPIR-V
 instructions, reflected bindings, workgroup dimensions and the sum of
 reachable WGSL workgroup variable sizes. The latter excludes driver padding.
 
+### Trusted native compute
+
+Use `TrustedCompute` only in a trusted build script. The WGSL contract
+declares a single compute entry and its resources. The author must verify
+that the native code respects the declared bindings, access ranges, workgroup
+size and feature requirements. A validated binary alone cannot establish that
+contract. Never accept native source or modules from a recording.
+
 ### WGSL specialization
 
 The ordinary bake uses WGSL defaults. For explicit values call
@@ -196,7 +214,7 @@ exposes its reflection and Metal and Vulkan bakes.
 * `Specialization::Baked` resolves expressions before reflection. Use it
   for array sizes, workgroup dimensions and dependent defaults.
 * `Specialization::Native` preserves independent scalar overrides (bool,
-  i32, u32 and f32) as Metal function constants and SPIR-V specialization
+  i32, u32, f16 and f32) as Metal function constants and SPIR-V specialization
   constants. The bake values become the defaults. Explicit IDs are reserved
   first. Other declarations take the lowest free ID in Naga declaration
   order. Give overrides an explicit ID for a stable runtime interface.
