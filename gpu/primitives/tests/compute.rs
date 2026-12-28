@@ -46,7 +46,7 @@ fn vulkan_and_metal_bindings() {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod native {
     use super::*;
     use std::time::{Duration, Instant};
@@ -69,7 +69,7 @@ mod native {
         device
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn open(source: &str, caps: Capabilities) -> impl Device {
         let mut device = exact_gpu_vulkan::VulkanDevice::new(caps).unwrap();
         let shader = bake_vulkan(source, &[&[]], &validator()).unwrap();
@@ -173,7 +173,10 @@ mod native {
     }
 
     #[test]
-    #[cfg_attr(target_os = "linux", ignore = "requires Vulkan and SPIRV-Tools 2025.1")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        ignore = "requires Vulkan and SPIRV-Tools 2025.1"
+    )]
     fn prefixes_and_stable_records() {
         let mut cases = vec![];
         for (count, op) in [
@@ -229,7 +232,10 @@ mod native {
     }
 
     #[test]
-    #[cfg_attr(target_os = "linux", ignore = "requires Vulkan and SPIRV-Tools 2025.1")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        ignore = "requires Vulkan and SPIRV-Tools 2025.1"
+    )]
     fn stable_radix_partitions() {
         let mut cases = vec![];
         for bits in [1, 5, 32] {
@@ -251,7 +257,10 @@ mod native {
     }
 
     #[test]
-    #[cfg_attr(target_os = "linux", ignore = "requires Vulkan and SPIRV-Tools 2025.1")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        ignore = "requires Vulkan and SPIRV-Tools 2025.1"
+    )]
     fn reductions_with_and_without_subgroups() {
         for granted in [Capabilities(0), Capabilities::COMPUTE_SUBGROUPS] {
             let mut cases = vec![];
