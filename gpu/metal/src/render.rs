@@ -289,18 +289,18 @@ pub(super) fn render(
                     let indices = matches!(c, Command::MultiDrawIndexedIndirectCount(..))
                         .then(|| index_buffer.expect("validated index buffer").0);
                     match lists.next().expect("prepared counted draw") {
-                        indirect::Counted::Commands(list) => {
+                        indirect::Counted::Commands(list, _) => {
                             ffi::execute_counted(&enc, list, indices, *max);
                             count.draws(1);
                         }
-                        indirect::Counted::Arguments(args, stride) => {
+                        indirect::Counted::Arguments(args, base, stride) => {
                             for i in 0..*max as usize {
                                 ffi::draw(
                                     &enc,
                                     topology,
                                     c,
                                     index_buffer,
-                                    Some((args, i * stride)),
+                                    Some((args, base + i * stride)),
                                     r,
                                 );
                                 count.draws(1);

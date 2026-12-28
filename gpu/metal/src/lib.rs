@@ -25,6 +25,7 @@ pub use frame_executor::{MetalFrameBinding, MetalFrameExecutor};
 mod host;
 pub use host::HostLayer;
 mod indirect;
+pub use indirect::CountedDrawPath;
 mod planner;
 mod submission;
 pub use submission::MetalSubmission;
@@ -1308,6 +1309,7 @@ impl MetalDevice {
                 });
             }
             self.belt.recycle(&mut flight.transfers.chunks);
+            self.indirect.retire_lists(&mut flight.transfers.counted);
             self.indirect
                 .recycle(&mut flight.transfers.indirect_scratch);
             flight.transfers.reset();
