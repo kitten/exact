@@ -3,7 +3,7 @@ use super::*;
 /// Persistent bindings for one input and output pair.
 pub struct Prepared {
     pipeline: Handle<ComputePipeline>,
-    groups: Vec<(Handle<BindGroup>, u32)>,
+    grids: Vec<(u32, u32)>,
 }
 
 impl Plan {
@@ -45,6 +45,8 @@ impl Plan {
         offset
             .checked_add(length + 3)
             .ok_or("frame arena overflow")?;
+        frame.bytes.reserve(length as usize + 3);
+        frame.commands.reserve(6 + self.steps.len());
         for step in &self.steps {
             for word in step.params {
                 frame.bytes.extend(word.to_le_bytes());
@@ -110,7 +112,7 @@ impl Plan {
                 },
             ),
         ]);
-        let mut groups = vec![];
+        let mut grids = Vec::with_capacity(self.steps.len());
         for (i, step) in self.steps.iter().enumerate() {
             let group = Handle::new(first + i as u32, generation);
             frame.commands.push(Command::CreateBindGroup(
@@ -132,22 +134,23 @@ impl Plan {
                     })
                     .collect(),
             ));
-            groups.push((group, step.groups));
+            // Balance rows once, leaving less than a row of inactive groups.
+            let y = step.groups.div_ceil(65_535);
+            grids.push((step.groups.div_ceil(y), y));
         }
-        Ok(Prepared { pipeline, groups })
+        Ok(Prepared { pipeline, grids })
     }
 }
 
 impl Prepared {
     /// Append inside an open compute pass. No CPU readback or setup on reuse.
     pub fn dispatch(&self, frame: &mut Frame) {
+        frame.commands.reserve(1 + 2 * self.grids.len());
         frame
             .commands
             .push(Command::SetComputePipeline(self.pipeline));
-        for &(group, count) in &self.groups {
-            // Balance rows to leave fewer than one row of inactive groups.
-            let y = count.div_ceil(65_535);
-            let x = count.div_ceil(y);
+        for (i, &(x, y)) in self.grids.iter().enumerate() {
+            let group = Handle::new(self.pipeline.index + i as u32, self.pipeline.generation);
             frame.commands.extend([
                 Command::SetComputeBindGroup(0, group),
                 Command::DispatchWorkgroups(x, y, 1),
@@ -160,10 +163,11 @@ impl Prepared {
     pub fn destroy(self, frame: &mut Frame) {
         let first = self.pipeline.index;
         let handle = |index| Handle::new(index, self.pipeline.generation);
-        for (group, _) in self.groups {
+        frame.commands.reserve(5 + self.grids.len());
+        for i in 0..self.grids.len() {
             frame
                 .commands
-                .push(Command::Destroy(Kind::BindGroup, handle(group.index)));
+                .push(Command::Destroy(Kind::BindGroup, handle(first + i as u32)));
         }
         frame.commands.extend([
             Command::Destroy(Kind::ComputePipeline, handle(first)),
