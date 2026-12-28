@@ -54,6 +54,7 @@ pub(super) struct ComputeState {
 }
 pub(super) struct TextureData {
     pub layer_backed: bool,
+    pub sparse: Option<Box<ffi::SparseAtlas>>,
     pub raw: Obj<dyn MTLTexture>,
     pub desc: TextureDesc,
     pub levels: u32,
@@ -166,6 +167,11 @@ impl MetalDevice {
         mut minimums: BTreeMap<u32, validate::BindingSizes>,
         mut compute_minimums: BTreeMap<u32, validate::BindingSizes>,
     ) -> Result<StagedResources, Refusal> {
+        let slots = if self.async_compute.is_none() {
+            TexturePlacements::plan_excluding(frame, |id| self.layer_memory.contains_key(&id))
+        } else {
+            TexturePlacements::default()
+        };
         let mut staged = StagedResources::default();
         let mut pending = PipelineBatch::new();
         for (index, cmd) in frame.commands.iter().enumerate() {
@@ -255,12 +261,18 @@ impl MetalDevice {
                             "a texture unlike the layer memory it was given; fix: one level and \
                              sample of Bgra8Unorm, of the memory's size",
                         ),
-                        None => ffi::texture(&self.raw, d, levels)
-                            .ok_or("Metal texture allocation failed; fix: reduce dimensions"),
+                        None => match slots.root(id) {
+                            Some(root) if root != id => Some(r.texture(root).raw.clone()),
+                            Some(_) => ffi::placed_texture(&self.raw, d, levels),
+                            None => None,
+                        }
+                        .or_else(|| ffi::texture(&self.raw, d, levels))
+                        .ok_or("Metal texture allocation failed; fix: reduce dimensions"),
                     }
                     .map_err(|reason| fail(reason.into()))?;
                     Object::Texture(TextureData {
                         layer_backed: self.layer_memory.contains_key(&id),
+                        sparse: None,
                         raw,
                         desc: d.clone(),
                         levels,
