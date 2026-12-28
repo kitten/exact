@@ -222,8 +222,32 @@ impl Collection {
                 .or_insert(descriptor);
         }
     }
-    fn descriptor_count(&self) -> usize {
+    pub(super) fn descriptor_count(&self) -> usize {
         self.descriptors.values().map(BTreeMap::len).sum()
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn build_loaded(
+        &self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        options: MTLPipelineOption,
+    ) -> Result<Archive, String> {
+        let raw = open(device, None)?;
+        for desc in self.descriptors.values().flat_map(BTreeMap::values) {
+            raw.addRenderPipelineFunctionsWithDescriptor_error(desc)
+                .map_err(|e| ffi::error_text(Some(&e)))?;
+        }
+        let backing = Scratch::create(&std::env::temp_dir())
+            .map_err(|e| format!("stage Metal archive: {e}"))?;
+        Ok(Archive::Loaded(
+            raw,
+            RefCell::new(Restored {
+                backing,
+                origin: None,
+                saved: None,
+            }),
+            options,
+        ))
     }
 
     fn save(
