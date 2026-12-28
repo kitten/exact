@@ -12,7 +12,9 @@ pub(super) fn native<T>(operation: &str, run: impl FnOnce() -> T) -> Result<T, S
     })
 }
 
+mod atlas;
 mod compute;
+pub(super) use atlas::*;
 mod encode;
 mod layer_memory;
 mod link;
@@ -22,7 +24,7 @@ pub(super) use compute::*;
 use encode::contents;
 pub(super) use encode::{
     TextureCopy, Upload, bind, bind_buffer, copy_buffer, copy_image, copy_region, draw, pass_color,
-    pass_depth, pipeline_color, read, sizes, texture, zero,
+    pass_depth, pipeline_color, placed_texture, read, sizes, texture, zero,
 };
 pub use layer_memory::LayerMemory;
 pub(super) use link::{LinkConfig, LinkControl, LinkThread, SendDrawable};

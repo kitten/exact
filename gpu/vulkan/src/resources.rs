@@ -180,12 +180,18 @@ impl Texture {
         matches!(&self.raw, TextureImage::Allocated(image) if image.is_shown())
     }
 
-    pub fn new(cx: &Rc<ffi::Context>, desc: &TextureDesc, levels: u32) -> Result<Self, ffi::Error> {
+    pub fn new(
+        cx: &Rc<ffi::Context>,
+        desc: &TextureDesc,
+        levels: u32,
+        placement: bool,
+        previous: Option<&ffi::Image>,
+    ) -> Result<Self, ffi::Error> {
         Self::made(desc, levels, cx.platform().is_some(), |info| {
             Ok(if desc.usage.contains(TextureUsage::TRANSIENT) {
                 TextureImage::Transient(cx.transient_image(&info)?)
             } else {
-                TextureImage::Allocated(cx.image(&info)?)
+                TextureImage::Allocated(cx.image(&info, placement, previous)?)
             })
         })
     }
@@ -1000,6 +1006,10 @@ impl<M: Mode> GraphicsQueue<M> {
             pending: pass_delta,
         };
         use Command::*;
+        #[cfg(target_os = "android")]
+        let slots = TexturePlacements::plan_excluding(frame, |id| self.layer_memory.contains_key(&id));
+        #[cfg(not(target_os = "android"))]
+        let slots = TexturePlacements::plan(frame);
         let mut staged = Objects::default();
         let mut pending = Vec::new();
         let feedback = self.cx.profile.feedback != crate::Path::Legacy;
@@ -1038,18 +1048,23 @@ impl<M: Mode> GraphicsQueue<M> {
                             .map_err(fail)?,
                     ))
                 }
-                CreateTexture(_, d) => {
-                    #[cfg(target_os = "android")]
-                    let made = match self.layer_memory.get(&id) {
-                        Some(memory) => Texture::in_layer(cx, d, memory),
-                        None => Texture::new(cx, d, 1),
-                    };
-                    #[cfg(not(target_os = "android"))]
-                    let made = Texture::new(cx, d, 1);
-                    Object::Texture(Rc::new(made.map_err(fail)?))
+                #[cfg(target_os = "android")]
+                CreateTexture(_, d) if self.layer_memory.contains_key(&id) => {
+                    Object::Texture(Rc::new(Texture::in_layer(cx, d, &self.layer_memory[&id]).map_err(fail)?))
                 }
-                CreateMipTexture(_, d, levels) => {
-                    Object::Texture(Rc::new(Texture::new(cx, d, *levels).map_err(fail)?))
+                CreateTexture(_, d) | CreateMipTexture(_, d, _) => {
+                    let levels = if let CreateMipTexture(_, _, n) = c {
+                        *n
+                    } else {
+                        1
+                    };
+                    let root = slots.root(id);
+                    let previous = root
+                        .filter(|&i| i != id)
+                        .map(|i| r.texture(i).raw.allocated());
+                    Object::Texture(Rc::new(
+                        Texture::new(cx, d, levels, root.is_some(), previous).map_err(fail)?,
+                    ))
                 }
                 CreateTextureView(_, h) => {
                     self.view_ids += 1;
