@@ -2,6 +2,7 @@
 //! (LLP 1187 D2). The first failing command is the refusal's index.
 mod limits;
 mod pipelines;
+mod sampling;
 
 pub(super) use limits::{
     Formats, Minimums, check_shader_capabilities, check_shader_images, formats, minimums,
@@ -57,6 +58,43 @@ struct Checked {
     held: [u64; 2],
 }
 
+/// The preflight and the installed pipeline share each compute entry's checks.
+pub(super) struct ComputeChecks {
+    local_size: [u32; 3],
+    minimums: Minimums,
+    pairs: Option<sampling::Pairs>,
+}
+
+impl ComputeChecks {
+    pub(super) fn new(entry: &ShaderEntryReflection, words: &[u32]) -> Result<Rc<Self>, String> {
+        let pairs = if entry
+            .bindings
+            .iter()
+            .any(|b| b.kind == BindingKind::Sampler)
+        {
+            // Restrict lookups to the reflected slots checked against this pipeline.
+            let declared = |slot| {
+                entry
+                    .bindings
+                    .binary_search_by_key(&slot, |b| (b.group, b.binding))
+                    .is_ok()
+            };
+            sampling::pairs(words).filter(|pairs| {
+                pairs
+                    .iter()
+                    .all(|&(image, sampler)| declared(image) && declared(sampler))
+            })
+        } else {
+            Some(Box::default())
+        };
+        Ok(Rc::new(Self {
+            local_size: exact_gpu_manifest::vulkan::spirv_compute_local_size(words)?,
+            minimums: minimums(&[entry]),
+            pairs,
+        }))
+    }
+}
+
 pub(super) struct Preflight<'a> {
     #[cfg(target_os = "android")]
     layers: &'a BTreeMap<u32, LayerMemory>,
@@ -75,7 +113,7 @@ pub(super) struct Preflight<'a> {
     samplers: BTreeMap<u32, (bool, bool)>,
     mesh_pipelines: std::collections::BTreeSet<u32>,
     minimums: BTreeMap<u32, Minimums>,
-    compute_minimums: BTreeMap<u32, Minimums>,
+    compute_checks: BTreeMap<u32, Rc<ComputeChecks>>,
     compute_pipeline: Option<u32>,
     compute_groups: Slots<(u32, u32)>,
     compute_checked: bool,
@@ -101,7 +139,7 @@ impl<'a> Preflight<'a> {
             samplers: BTreeMap::new(),
             mesh_pipelines: Default::default(),
             minimums: BTreeMap::new(),
-            compute_minimums: BTreeMap::new(),
+            compute_checks: BTreeMap::new(),
             compute_pipeline: None,
             compute_groups: Slots::default(),
             compute_checked: false,
@@ -157,13 +195,13 @@ impl<'a> Preflight<'a> {
         }
     }
 
-    fn compute_pipeline_minimums(&self, index: u32) -> Option<&Minimums> {
+    fn compute_checks(&self, index: u32) -> Option<&ComputeChecks> {
         match (
-            self.compute_minimums.get(&index),
+            self.compute_checks.get(&index),
             self.live(Kind::ComputePipeline, index),
         ) {
             (Some(m), _) => Some(m),
-            (None, Some(Object::ComputePipeline(p))) => Some(&p.minimums),
+            (None, Some(Object::ComputePipeline(p))) => Some(&p.checks),
             _ => None,
         }
     }
@@ -218,8 +256,8 @@ impl<'a> Preflight<'a> {
         let limits = &self.cx.properties.limits;
         match c {
             CreateComputePipeline(h, d) => {
-                let mins = self.compute_pipeline(d, &view)?;
-                self.compute_minimums.insert(h.index, mins);
+                let checks = self.compute_pipeline(d, &view)?;
+                self.compute_checks.insert(h.index, checks);
             }
             BeginComputePass(_) => {
                 self.compute_pipeline = None;
@@ -762,6 +800,18 @@ impl Preflight<'_> {
         Ok(())
     }
 
+    fn filterable(&self, format: Format) -> bool {
+        self.formats
+            .optimal(cv::format(format))
+            .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
+    }
+
+    fn filter_error(format: Format) -> String {
+        format!(
+            "Vulkan linear filtering of {format:?} unavailable; fix: use a nearest sampler with this texture"
+        )
+    }
+
     /// Only non-comparison samplers require linear filtering support
     /// (Vulkan draw and dispatch rules 04553 and 04770).
     fn sampling<'a>(
@@ -797,11 +847,7 @@ impl Preflight<'_> {
                         }
                         for v in b.resource.sampled_views() {
                             let format = view.attachment(v)?.format;
-                            if !self
-                                .formats
-                                .optimal(cv::format(format))
-                                .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
-                            {
+                            if !self.filterable(format) {
                                 unfiltered = Some(format);
                             }
                         }
@@ -811,9 +857,7 @@ impl Preflight<'_> {
             }
         }
         match unfiltered {
-            Some(format) if linear => Err(format!(
-                "Vulkan linear filtering of {format:?} unavailable; fix: use a nearest sampler with this texture"
-            )),
+            Some(format) if linear => Err(Self::filter_error(format)),
             _ => Ok(()),
         }
     }

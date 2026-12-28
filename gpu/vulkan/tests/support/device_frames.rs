@@ -58,10 +58,18 @@ pub const SAMPLE_DEPTH: &str = "
 pub const COMPUTE_DEPTH: &str = "
 @group(0) @binding(0) var t: texture_depth_2d;
 @group(0) @binding(1) var s: sampler;
-@group(0) @binding(2) var dst: texture_storage_2d<rgba8unorm,write>;
+@group(0) @binding(2) var<storage,read_write> dst: array<u32>;
+@group(0) @binding(3) var color: texture_2d<f32>;
+@group(0) @binding(4) var linear: sampler;
 @compute @workgroup_size(4,4) fn filter_depth(@builtin(global_invocation_id) p: vec3u) {
-    let value = textureSampleLevel(t, s, (vec2f(p.xy)+0.5)/4., 0);
-    textureStore(dst, p.xy, vec4f(value));
+    let uv = (vec2f(p.xy)+0.5)/4.;
+    let value = textureSampleLevel(t, s, uv, 0) + textureSampleLevel(color, linear, uv, 0.).x;
+    dst[p.y*4u+p.x] = pack4x8unorm(vec4f(value));
+}
+@compute @workgroup_size(4,4) fn load_depth(@builtin(global_invocation_id) p: vec3u) {
+    let uv = (vec2f(p.xy)+0.5)/4.;
+    let value = textureLoad(t, p.xy, 0) + textureSampleLevel(color, linear, uv, 0.).x;
+    dst[p.y*4u+p.x] = pack4x8unorm(vec4f(value));
 }
 ";
 
@@ -470,9 +478,10 @@ pub fn frames() -> Vec<Generated> {
         sample(b, Format::Depth16Unorm, Filter::Linear, Some(Compare::Less))
     });
     for (name, filter, indirect) in [
-        ("dispatch D16 nearest", Filter::Nearest, false),
-        ("dispatch D16 linear", Filter::Linear, false),
-        ("indirect dispatch D16 linear", Filter::Linear, true),
+        ("dispatch D16 nearest", Some(Filter::Nearest), false),
+        ("dispatch D16 load", None, false),
+        ("dispatch D16 linear", Some(Filter::Linear), false),
+        ("indirect dispatch D16 linear", Some(Filter::Linear), true),
     ] {
         add(name.into(), false, &|b| compute_depth(b, filter, indirect));
     }
@@ -923,33 +932,59 @@ fn sampled_depth(b: &mut B, format: Format) {
     }
 }
 
-fn compute_depth(b: &mut B, filter: Filter, indirect: bool) {
+fn compute_depth(b: &mut B, filter: Option<Filter>, indirect: bool) {
     sampled_depth(b, Format::Depth16Unorm);
+    // Keep color filtering linear even when depth is loaded or sampled with nearest.
     b.texture(
-        1,
+        4,
         Format::Rgba8Unorm,
         SampleCount::One,
-        TextureUsage::STORAGE_BINDING | TextureUsage::COPY_SRC,
+        TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
         SIZE,
         0,
     );
-    b.c(Command::CreateSampler(
-        b.h(0),
-        SamplerDesc {
-            address: AddressMode::ClampToEdge,
-            min: filter,
-            mag: filter,
-            mipmap: Filter::Nearest,
-            compare: None,
+    let bytes = b.put(&[0; 64]);
+    b.c(Command::WriteTexture(
+        b.h(4),
+        Rect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        },
+        bytes,
+        16,
+        0,
+    ));
+    // The minimum profiles expose no storage image formats.
+    b.c(Command::CreateBuffer(
+        b.h(1),
+        BufferDesc {
+            size: 64,
+            usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
         },
     ));
+    for (id, f) in [(0, filter.unwrap_or(Filter::Linear)), (1, Filter::Linear)] {
+        b.c(Command::CreateSampler(
+            b.h(id),
+            SamplerDesc {
+                address: AddressMode::ClampToEdge,
+                min: f,
+                mag: f,
+                mipmap: Filter::Nearest,
+                compare: None,
+            },
+        ));
+    }
     let slots = [
         (BindingKind::DepthTexture, BindingResource::Texture(b.h(2))),
         (BindingKind::Sampler, BindingResource::Sampler(b.h(0))),
         (
-            BindingKind::StorageTextureWriteRgba8Unorm,
-            BindingResource::Texture(b.h(1)),
+            BindingKind::StorageReadWrite,
+            BindingResource::Buffer(b.h(1), 0, 64),
         ),
+        (BindingKind::Texture, BindingResource::Texture(b.h(4))),
+        (BindingKind::Sampler, BindingResource::Sampler(b.h(1))),
     ];
     b.layout(
         slots
@@ -975,7 +1010,11 @@ fn compute_depth(b: &mut B, filter: Filter, indirect: bool) {
             .collect(),
     ));
     b.shader(COMPUTE_DEPTH);
-    let entry = b.put(b"filter_depth");
+    let entry = b.put(if filter.is_some() {
+        b"filter_depth"
+    } else {
+        b"load_depth"
+    });
     b.c(Command::CreateComputePipeline(
         b.h(0),
         ComputePipelineDesc {
@@ -1000,8 +1039,8 @@ fn compute_depth(b: &mut B, filter: Filter, indirect: bool) {
         });
     }
     b.c(Command::BeginComputePass(ComputePassDesc {
-        reads: vec![b.h(2)],
-        writes: vec![b.h(1)],
+        reads: vec![b.h(2), b.h(4)],
+        writes: vec![],
         pass: 0,
     }));
     b.c(Command::SetComputePipeline(b.h(0)));
@@ -1012,5 +1051,10 @@ fn compute_depth(b: &mut B, filter: Filter, indirect: bool) {
         Command::DispatchWorkgroups(1, 1, 1)
     });
     b.c(Command::EndComputePass);
-    b.read(1);
+    b.c(Command::ReadBuffer {
+        buffer: b.h(1),
+        offset: 0,
+        size: 64,
+        into: u64::from(b.base + 1),
+    });
 }

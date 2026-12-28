@@ -194,8 +194,14 @@ fn sparse_bind_survives_failed_upload_submission() {
                 Some((handle, format))
             });
         let Some((handle, format)) = atlas else {
+            let messages = d.close_with_validation_messages().unwrap();
+            assert!(messages.is_empty(), "{}", messages.join("\n"));
+            assert!(
+                std::env::var("EXACT_VULKAN_REQUIRE_SPARSE").as_deref() != Ok("1"),
+                "required sparse image unavailable for upload failure test"
+            );
             eprintln!("no sparse color or depth atlas");
-            return;
+            continue;
         };
         eprintln!(
             "testing sparse {format:?} upload failure on {:?}",
@@ -224,7 +230,7 @@ fn sparse_bind_survives_failed_upload_submission() {
 #[test]
 #[ignore = "requires a Vulkan adapter with sparse buffers"]
 fn sparse_buffer_bind_survives_failed_fill_submission() {
-    for timeline in [true, false] {
+    for (timeline, evict) in [(true, false), (false, false), (true, true), (false, true)] {
         let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
         let mut d = VulkanDevice::open(Capabilities::default(), validation, timeline).unwrap();
         if !timeline {
@@ -239,8 +245,10 @@ fn sparse_buffer_bind_survives_failed_fill_submission() {
                 std::env::var("EXACT_VULKAN_REQUIRE_SPARSE").as_deref() != Ok("1"),
                 "required sparse storage buffers unavailable"
             );
+            let messages = d.close_with_validation_messages().unwrap();
+            assert!(messages.is_empty(), "{}", messages.join("\n"));
             eprintln!("sparse storage buffers unavailable");
-            return;
+            continue;
         };
         desc.size = stride * 2;
         let handle = Handle::new(0, 1);
@@ -249,7 +257,7 @@ fn sparse_buffer_bind_survives_failed_fill_submission() {
             Some(stride)
         );
         eprintln!(
-            "testing sparse buffer fill failure on {:?}",
+            "testing sparse buffer failure (eviction only = {evict}) on {:?}",
             d.profile().completion
         );
         let replace = |d: &mut VulkanDevice, page| {
@@ -265,9 +273,22 @@ fn sparse_buffer_bind_survives_failed_fill_submission() {
         assert!(d.flight.is_empty() && !d.cx.sparse_bind_pending.get());
         d.cx.trace.borrow_mut().faults =
             vec![(Point::Submit, vk::Result::ERROR_OUT_OF_HOST_MEMORY, 1)];
-        assert!(replace(&mut d, 1).is_err());
+        let result = if evict {
+            d.enqueue_buffer_pages(handle, BufferPageUpdate::Replace(&[]))
+        } else {
+            replace(&mut d, 1)
+        };
+        assert!(result.is_err());
         assert!(d.loss.is_some() && d.flight.is_empty());
         assert!(d.cx.sparse_bind_pending.get());
+        d.cx.trace.borrow_mut().faults.clear();
+        d.recover_device().unwrap();
+        assert_eq!(d.generation(), 2);
+        assert!(!d.cx.sparse_bind_pending.get());
+        assert!(
+            replace(&mut d, 0).is_err(),
+            "stale handle survived recovery"
+        );
         let messages = d.close_with_validation_messages().unwrap();
         assert!(messages.is_empty(), "{}", messages.join("\n"));
     }

@@ -44,7 +44,10 @@ impl Context {
         size: u64,
         usage: vk::BufferUsageFlags,
     ) -> std::result::Result<Option<Unbound>, Error> {
-        if !self.sparse_buffer || size > self.properties.limits.sparse_address_space_size {
+        let Some(query) = self.extensions.sparse_buffer else {
+            return Ok(None);
+        };
+        if size > self.properties.limits.sparse_address_space_size {
             return Ok(None);
         }
         let flags = vk::BufferCreateFlags::SPARSE_BINDING | vk::BufferCreateFlags::SPARSE_RESIDENCY;
@@ -52,20 +55,16 @@ impl Context {
             .size(size)
             .usage(usage)
             .flags(flags);
-        let bytes = if self.sparse_requirements {
-            let mut out = vk::MemoryRequirements2::default();
-            // SAFETY: Maintenance4 is enabled and the query uses the exact creation descriptor.
-            unsafe {
-                self.raw.get_device_buffer_memory_requirements(
-                    &vk::DeviceBufferMemoryRequirements::default().create_info(&info),
-                    &mut out,
-                );
-            }
-            out.memory_requirements.size
-        } else {
-            self.max_buffer_size
-        };
-        let Some(reservation) = self.sparse_space.reserve(bytes) else {
+        let mut out = vk::MemoryRequirements2::default();
+        // SAFETY: Maintenance4 is enabled and the query uses the exact creation descriptor.
+        unsafe {
+            query(
+                self.raw.handle(),
+                &vk::DeviceBufferMemoryRequirements::default().create_info(&info),
+                &mut out,
+            );
+        }
+        let Some(reservation) = self.sparse_space.reserve(out.memory_requirements.size) else {
             return Ok(None);
         };
         let (handle, needs, dedicated) = self.unbound_buffer(&info)?;

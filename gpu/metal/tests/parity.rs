@@ -331,6 +331,7 @@ fn depth16_draw_and_sample_after_copy() {
         ("sample Depth16Unorm Nearest", [191; 4]),
         (device_frames::SHADOW_D16, [255; 4]),
         ("dispatch D16 nearest", [191; 4]),
+        ("dispatch D16 load", [191; 4]),
     ] {
         let case = frames.iter().find(|g| g.name == name).unwrap();
         let images = assert_byte_equal_with_wgpu(std::slice::from_ref(&case.frame));

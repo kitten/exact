@@ -71,9 +71,10 @@ impl Context {
         // Maintenance4 reports the padded address range before creation. Older
         // drivers only guarantee an upper bound for this format and usage.
         let (handle, mut needs, requirements, reservation) = unsafe {
-            let bytes = if self.sparse_requirements {
+            let bytes = if let Some(query) = self.extensions.sparse_image {
                 let mut out = vk::MemoryRequirements2::default();
-                self.raw.get_device_image_memory_requirements(
+                query(
+                    self.raw.handle(),
                     &vk::DeviceImageMemoryRequirements::default().create_info(&info),
                     &mut out,
                 );

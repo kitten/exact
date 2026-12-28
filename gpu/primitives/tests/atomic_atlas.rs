@@ -5,8 +5,13 @@ const SOURCE: &str = r#"
 @group(0) @binding(0) var depth: texture_storage_2d<r32uint,atomic>;
 @group(0) @binding(1) var<storage,read_write> samples: array<u32>;
 
+@group(0) @binding(2) var marker: texture_storage_2d<r32uint,write>;
+
 @compute @workgroup_size(8)
 fn reduce(@builtin(local_invocation_index) i: u32) {
+    if i == 0u {
+        textureStore(marker, vec2i(1, 0), vec4u(bitcast<u32>(0.5)));
+    }
     textureAtomicMin(depth, vec2i(0), bitcast<u32>(f32(8u - i) * 0.125));
 }
 @compute @workgroup_size(1)
@@ -114,15 +119,29 @@ mod native {
         if sparse {
             d.set_atlas_tiles(h(0), &[a]).unwrap();
         }
+        // Exercise shader writes into a sparse buffer independently of image support.
+        let mut samples = BufferDesc {
+            size: 12,
+            usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+        };
+        if let Some(stride) = d.sparse_buffer_page_size(&samples).unwrap() {
+            samples.size = stride * 2;
+            assert_eq!(
+                d.create_sparse_buffer(h(0), samples, 1).unwrap(),
+                Some(stride)
+            );
+            let range = 0..1;
+            d.enqueue_buffer_pages(
+                h(0),
+                exact_gpu_vulkan::BufferPageUpdate::Replace(std::slice::from_ref(&range)),
+            )
+            .unwrap();
+        } else {
+            assert!(!strict, "required sparse readback buffer unavailable");
+            assert_eq!(d.create_sparse_buffer(h(0), samples, 0).unwrap(), None);
+        }
         let mut commands = vec![
             CreateTextureView(h(0), h(0)),
-            CreateBuffer(
-                h(0),
-                BufferDesc {
-                    size: 12,
-                    usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
-                },
-            ),
             CreateBakedShaderModule(h(0), key, Capabilities::default()),
             CreateBindGroupLayout(
                 h(0),
@@ -137,24 +156,35 @@ mod native {
                         kind: BindingKind::StorageReadWrite,
                         visibility: Stages::Compute,
                     },
-                ],
-            ),
-            CreateBindGroup(
-                h(0),
-                h(0),
-                vec![
-                    Binding {
-                        binding: 0,
-                        resource: BindingResource::Texture(h(0)),
-                    },
-                    Binding {
-                        binding: 1,
-                        resource: BindingResource::Buffer(h(0), 0, 12),
+                    BindingLayout {
+                        binding: 2,
+                        kind: BindingKind::StorageTextureWriteR32Uint,
+                        visibility: Stages::Compute,
                     },
                 ],
             ),
             CreatePipelineLayout(h(0), vec![h(0)]),
         ];
+        // The first storage alias determines the transition. Exercise both
+        // orders with the same mip and disjoint texels in each dispatch.
+        let mut entries = vec![
+            Binding {
+                binding: 0,
+                resource: BindingResource::Texture(h(0)),
+            },
+            Binding {
+                binding: 1,
+                resource: BindingResource::Buffer(h(0), 0, 12),
+            },
+            Binding {
+                binding: 2,
+                resource: BindingResource::Texture(h(0)),
+            },
+        ];
+        for group in 0..2 {
+            commands.push(CreateBindGroup(h(group), h(0), entries.clone()));
+            entries.reverse();
+        }
         for (id, offset, length) in [(0, 0, 6), (1, 6, 7)] {
             commands.push(CreateComputePipeline(
                 h(id),
@@ -185,6 +215,8 @@ mod native {
         commands.extend([
             begin.clone(),
             SetComputePipeline(h(0)),
+            SetComputeBindGroup(0, h(1)),
+            DispatchWorkgroups(1, 1, 1),
             SetComputeBindGroup(0, h(0)),
             DispatchWorkgroups(1, 1, 1),
         ]);
@@ -196,7 +228,7 @@ mod native {
                 bytes: b"reduceresolve".to_vec(),
             },
         );
-        check_samples(&mut d, 1, [0.125, 1., if sparse { 0. } else { 1. }]);
+        check_samples(&mut d, 1, [0.125, 0.5, if sparse { 0. } else { 1. }]);
         if sparse {
             let mut commands = vec![begin];
             commands.extend(resolve);

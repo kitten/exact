@@ -201,13 +201,16 @@ fn run(
                     "depth16 One" => Some([64, 128, 191, 128]),
                     SHADOW_D16 => Some([255; 4]),
                     "dispatch D16 nearest"
+                    | "dispatch D16 load"
                     | "dispatch D16 linear"
                     | "indirect dispatch D16 linear" => Some([191; 4]),
                     _ => None,
                 };
                 if let Some(pixel) = pixel
-                    && !actual.values().any(|(_, _, format, bytes)| {
-                        *format == Format::Rgba8Unorm && *bytes == pixel.repeat(16)
+                    && !actual.values().any(|(image, bytes)| {
+                        let expected =
+                            (!g.name.contains("dispatch")).then_some((4, 4, Format::Rgba8Unorm));
+                        *image == expected && *bytes == pixel.repeat(16)
                     })
                 {
                     out.failures.push(format!("{}: wrong depth result", g.name));
@@ -426,6 +429,7 @@ fn every_generated_frame_is_served_or_refused_before_the_driver_on_every_model()
             "depth16 One",
             "sample Depth16Unorm Nearest",
             "dispatch D16 nearest",
+            "dispatch D16 load",
         ] {
             if let Some(why) = out.refusals.get(name) {
                 failures.push(format!("{selection:?}: {name} refused: {why}"));
