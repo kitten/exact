@@ -32,6 +32,8 @@ pub(crate) fn format(v: d::Format) -> wgpu::TextureFormat {
             block: wgpu::AstcBlock::B8x8,
             channel: wgpu::AstcChannel::UnormSrgb,
         },
+        d::Format::Bc4RUnorm => wgpu::TextureFormat::Bc4RUnorm,
+        d::Format::Bc5RgUnorm => wgpu::TextureFormat::Bc5RgUnorm,
         d::Format::Bc7RgbaUnorm => wgpu::TextureFormat::Bc7RgbaUnorm,
         d::Format::Bc7RgbaUnormSrgb => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
     }
@@ -119,6 +121,9 @@ pub(crate) fn binding(b: &d::BindingLayout) -> wgpu::BindGroupLayoutEntry {
             d::Stages::Compute => wgpu::ShaderStages::COMPUTE,
         },
         ty: match b.kind {
+            d::BindingKind::TextureHeap => {
+                unreachable!("native texture heap refused by check_limits")
+            }
             d::BindingKind::Uniform
             | d::BindingKind::StorageRead
             | d::BindingKind::StorageReadWrite => wgpu::BindingType::Buffer {
@@ -154,6 +159,9 @@ pub(crate) fn binding(b: &d::BindingLayout) -> wgpu::BindGroupLayoutEntry {
             },
             d::BindingKind::StorageTextureWriteRgba16Float
             | d::BindingKind::StorageTextureWriteR32Float
+            | d::BindingKind::StorageTextureWriteR32Uint
+            | d::BindingKind::StorageTextureWriteRg16Float
+            | d::BindingKind::StorageTextureWriteR8Unorm
             | d::BindingKind::StorageTextureWriteRgba8Unorm => wgpu::BindingType::StorageTexture {
                 access: wgpu::StorageTextureAccess::WriteOnly,
                 format: match b.kind {
@@ -161,6 +169,9 @@ pub(crate) fn binding(b: &d::BindingLayout) -> wgpu::BindGroupLayoutEntry {
                         wgpu::TextureFormat::Rgba16Float
                     }
                     d::BindingKind::StorageTextureWriteR32Float => wgpu::TextureFormat::R32Float,
+                    d::BindingKind::StorageTextureWriteR32Uint => wgpu::TextureFormat::R32Uint,
+                    d::BindingKind::StorageTextureWriteRg16Float => wgpu::TextureFormat::Rg16Float,
+                    d::BindingKind::StorageTextureWriteR8Unorm => wgpu::TextureFormat::R8Unorm,
                     _ => wgpu::TextureFormat::Rgba8Unorm,
                 },
                 view_dimension: wgpu::TextureViewDimension::D2,

@@ -24,6 +24,8 @@ pub use frame_executor::{MetalFrameBinding, MetalFrameExecutor};
 mod host;
 pub use host::HostLayer;
 mod indirect;
+mod pages;
+pub use pages::PageMesh;
 #[cfg(debug_assertions)]
 mod memory;
 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -165,6 +167,10 @@ pub struct MetalDevice {
     raw: Obj<dyn MTLDevice>,
     adapter: AdapterIdentity,
     queue: Obj<dyn MTLCommandQueue>,
+    page_mesh: Option<&'static PageMesh>,
+    auxiliary_entries: &'static [&'static str],
+    completion: Option<fn(SubmissionId, u64)>,
+    auxiliary_queue: Option<Obj<dyn MTLCommandQueue>>,
     event: Obj<dyn MTLSharedEvent>,
     zeros: Obj<dyn MTLBuffer>,
     /// What a pipeline without depth sets: compare always, no writes. An
@@ -182,6 +188,8 @@ pub struct MetalDevice {
     scaler: Option<Retained<objc2_metal_performance_shaders::MPSImageBilinearScale>>,
     /// The submission being encoded, which a presented handler records.
     submitting: SubmissionId,
+    measure_elapsed: bool,
+    last_elapsed: Option<(SubmissionId, u64)>,
     feedback: feedback::Feedback,
     serial: u64,
     flight: VecDeque<InFlight>,
@@ -283,6 +291,10 @@ impl MetalDevice {
             let adapter = identity(&raw);
             let table = ResourceTable::new(1, requested).with_adapter(adapter.clone());
             Ok(Self {
+                auxiliary_queue: None,
+                page_mesh: None,
+                auxiliary_entries: &[],
+                completion: None,
                 raw,
                 adapter,
                 queue,
@@ -302,6 +314,8 @@ impl MetalDevice {
                 conversion: None,
                 scaler: None,
                 submitting: SubmissionId(0),
+                measure_elapsed: false,
+                last_elapsed: None,
                 feedback: Default::default(),
                 serial: 0,
                 flight: VecDeque::new(),
@@ -419,9 +433,38 @@ impl MetalDevice {
         }
         self.table.detach(surface);
     }
-    /// The two identity words preserve Metal's complete 64-bit registry ID.
+    /// Schedule selected compute passes on a second queue when available.
+    /// Entries must only publish private textures through declared writes.
+    /// Keep their inputs immutable until the first consumer joins each pass.
+    pub fn set_independent_compute(&mut self, entries: &'static [&'static str]) {
+        self.auxiliary_entries = entries;
+        self.auxiliary_queue = if entries.is_empty() {
+            None
+        } else {
+            self.raw.newCommandQueue()
+        };
+    }
+
+    /// Wait for final timestamps at retirement and report each duration in nanoseconds.
+    /// Use only for offline measurements.
+    pub fn set_completion_observer(&mut self, observer: fn(SubmissionId, u64)) {
+        self.completion = Some(observer);
+    }
+
+    /// The two identity words preserve Metal’s complete 64-bit registry ID.
     pub fn adapter_identity(&self) -> AdapterIdentity {
         self.adapter.clone()
+    }
+    /// Opt in for offline captures only. The shared event can signal before
+    /// Metal makes command-buffer timestamps available.
+    pub fn measure_gpu_elapsed(&mut self, enabled: bool) {
+        self.measure_elapsed = enabled;
+        self.last_elapsed = None;
+    }
+    pub fn gpu_elapsed_ns(&self, submission: SubmissionId) -> Option<u64> {
+        self.last_elapsed
+            .filter(|&(id, _)| id == submission)
+            .map(|(_, ns)| ns)
     }
     pub fn current_allocated_size(&self) -> Result<u64, String> {
         ffi::native("read allocated bytes", || {
@@ -580,6 +623,9 @@ impl MetalDevice {
                 self.thread.clone(),
                 self.thread.host.then(|| self.raw.clone()),
             )?;
+            next.page_mesh = self.page_mesh;
+            next.set_independent_compute(self.auxiliary_entries);
+            next.completion = self.completion;
             next.register_shaders(self.shaders.values().map(|(v, _)| v.clone()).collect())?;
             self.table.reset(generation);
             let identity = next.adapter_identity();
@@ -695,6 +741,16 @@ impl MetalDevice {
                     scan.has_create = true;
                 }
                 Command::CreateBindGroup(_, _, entries) => {
+                    if entries
+                        .iter()
+                        .any(|e| matches!(e.resource, BindingResource::TextureHeap(_)))
+                        && self.raw.argumentBuffersSupport() != MTLArgumentBuffersTier::Tier2
+                    {
+                        return Err(refuse(
+                            i,
+                            "texture heaps require Metal Tier 2 argument buffers",
+                        ));
+                    }
                     if entries.iter().any(|entry| {
                         matches!(entry.resource, BindingResource::Buffer(_, offset, _) if offset % 256 != 0)
                     }) {
@@ -759,6 +815,7 @@ impl MetalDevice {
                 Command::WriteTexture(..)
                 | Command::WriteTextureMip(..)
                 | Command::ReadTexture { .. }
+                | Command::CopyBlocks { .. }
                 | Command::CopyTexture { .. } => {
                     scan.has_gpu_work = true;
                 }
@@ -890,6 +947,11 @@ impl MetalDevice {
                 .map_err(fail)?;
             cmd.encodeSignalEvent_value(ProtocolObject::from_ref(&*self.event), serial);
             self.count.events_signaled(1);
+            // No auxiliary submission can escape a failed frame encode.
+            for auxiliary in transfers.auxiliary.drain(..) {
+                auxiliary.commit();
+                self.count.command_buffers_committed(1);
+            }
             cmd.commit();
             ticket = transfers.ticket.take();
             self.count.command_buffers_committed(1);
@@ -1051,6 +1113,14 @@ impl MetalDevice {
             if f.serial > completed {
                 break;
             }
+            if self.measure_elapsed {
+                if f.cmd.status() != MTLCommandBufferStatus::Completed {
+                    break;
+                }
+                let seconds = f.cmd.GPUEndTime() - f.cmd.GPUStartTime();
+                self.last_elapsed = (seconds.is_finite() && seconds > 0.0)
+                    .then_some((id, (seconds * 1e9).round() as u64));
+            }
             let base = self.replies.len();
             let generation = self.table.generation;
             for read in &f.transfers.reads {
@@ -1071,6 +1141,13 @@ impl MetalDevice {
                 snap.finish();
             }
             let mut flight = self.flight.pop_front().unwrap();
+            if let Some(report) = self.completion {
+                flight.cmd.waitUntilCompleted();
+                report(
+                    id,
+                    ((flight.cmd.GPUEndTime() - flight.cmd.GPUStartTime()) * 1e9).round() as u64,
+                );
+            }
             if let (Some(ts), Some(sub)) =
                 (&mut self.timestamps, flight.transfers.timestamps.take())
             {

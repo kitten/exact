@@ -11,7 +11,8 @@ const VERSION: u32 = 0x0001_0300;
 /// `StorageBuffer16BitAccess`, `UniformAndStorageBuffer16BitAccess`).
 pub const F16_CAPABILITIES: [u32; 3] = [9, 4433, 4434];
 /// The capabilities the bake lets the translator declare.
-const CAPABILITIES: [u32; 8] = [1, 9, 43, 44, 50, 51, 4433, 4434];
+// Also permit dynamic and non-uniform sampled-image indexing on native heaps.
+const CAPABILITIES: [u32; 12] = [1, 9, 29, 43, 44, 49, 50, 51, 4433, 4434, 5301, 5307];
 
 /// Returns `true` when `words` declares any F16 or 16-bit storage SPIR-V capability.
 pub fn spirv_uses_f16(words: &[u32]) -> bool {

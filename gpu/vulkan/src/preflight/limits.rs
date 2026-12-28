@@ -58,6 +58,8 @@ pub(crate) fn formats(cx: &ffi::Context) -> Formats {
         Format::Astc4x4UnormSrgb,
         Format::Astc8x8Unorm,
         Format::Astc8x8UnormSrgb,
+        Format::Bc4RUnorm,
+        Format::Bc5RgUnorm,
         Format::Bc7RgbaUnorm,
         Format::Bc7RgbaUnormSrgb,
     ] {
@@ -219,15 +221,24 @@ pub(super) fn layout_totals(
             BindingKind::StorageRead | BindingKind::StorageReadWrite => 1,
             BindingKind::Texture
             | BindingKind::DepthTexture
+            | BindingKind::TextureHeap
             | BindingKind::TextureArray
             | BindingKind::TextureUnfilterable
             | BindingKind::TextureUint => 2,
             BindingKind::StorageTextureWriteRgba16Float
             | BindingKind::StorageTextureWriteR32Float
+            | BindingKind::StorageTextureWriteR32Uint
+            | BindingKind::StorageTextureWriteRg16Float
+            | BindingKind::StorageTextureWriteR8Unorm
             | BindingKind::StorageTextureWriteRgba8Unorm => 3,
             BindingKind::Sampler | BindingKind::ComparisonSampler => 4,
         };
-        layout[class] += 1;
+        let count = if entry.kind == BindingKind::TextureHeap {
+            4
+        } else {
+            1
+        };
+        layout[class] += count;
         for (stage, counts) in [Stages::Vertex, Stages::Fragment, Stages::Compute]
             .into_iter()
             .zip(&mut stages)
@@ -236,7 +247,7 @@ pub(super) fn layout_totals(
                 || (entry.visibility == Stages::VertexFragment
                     && matches!(stage, Stages::Vertex | Stages::Fragment))
             {
-                counts[class] += 1;
+                counts[class] += count;
             }
         }
     }
