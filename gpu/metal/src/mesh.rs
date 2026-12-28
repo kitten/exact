@@ -242,6 +242,7 @@ impl MeshProgram {
         &self,
         enc: &Encoder,
         groups: &[Option<&[(u32, Bound)]>],
+        dirty_groups: u8,
         indirect: &ProtocolObject<dyn MTLBuffer>,
         offset: u64,
     ) -> Result<(), String> {
@@ -264,6 +265,9 @@ impl MeshProgram {
                         binding,
                         minimum,
                     } => {
+                        if dirty_groups & (1 << group) == 0 {
+                            continue;
+                        }
                         let Some((_, Bound::Buffer(b, start, len))) = groups[group as usize]
                             .and_then(|g| g.iter().find(|(key, _)| *key == binding))
                         else {
@@ -275,7 +279,8 @@ impl MeshProgram {
                         (&**b, *start, minimum)
                     }
                 };
-                if start >= buffer.length() || minimum > (buffer.length() - start) as u64 {
+                let length = buffer.length();
+                if start >= length || minimum > (length - start) as u64 {
                     return Err("mesh buffer truncated".into());
                 }
                 // SAFETY: registration bounds each slot and group. The draw

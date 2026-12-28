@@ -530,12 +530,16 @@ impl Transfers {
                         pending.push((join, event));
                         iter.nth(end);
                     } else {
-                        let end = if !timed && discarded.is_empty() && pending.is_empty() {
+                        let end = if !timed {
+                            // Each join is the remaining command count immediately
+                            // before the first dependent pass or transfer.
+                            let join = pending.iter().map(|(at, _)| *at).max().unwrap_or(0);
                             planner::batch_end(
-                                iter.as_slice(),
+                                &iter.as_slice()[..iter.len() - join],
                                 end,
                                 &r,
                                 device.async_compute.as_ref(),
+                                &discarded,
                             )
                         } else {
                             end

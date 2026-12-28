@@ -214,7 +214,14 @@ pub(super) fn render(
                     let Command::DrawIndirect(queue, offset) = c else {
                         return Err("mesh pipeline requires DrawIndirect".into());
                     };
-                    mesh.encode(&enc, &groups, r.buffer(queue.index), *offset)?;
+                    let changed = if pipeline_dirty {
+                        u8::MAX
+                    } else {
+                        dirty_groups
+                    };
+                    mesh.encode(&enc, &groups, changed, r.buffer(queue.index), *offset)?;
+                    pipeline_dirty = false;
+                    dirty_groups = 0;
                     count.draws(1);
                     continue;
                 }

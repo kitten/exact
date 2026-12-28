@@ -1406,3 +1406,25 @@ fn precompiled_half_pipelines_are_scoped_to_the_registration() {
         .unwrap();
     assert!(device.precompile_compute(key, "main").unwrap());
 }
+
+#[test]
+fn primary_batch_stops_at_the_first_dependent_pass() {
+    let rec = rewrite_frames(
+        &[increment_frame(&[0, 1, 1, 0])],
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    let mut metal = MetalDevice::new(Capabilities::default()).unwrap();
+    metal.set_async_compute_passes(&[77]);
+    metal.register_shaders(rec.metal_variants).unwrap();
+    let replies = replay_all(&mut metal, &rec.frames);
+    let expected = [2u32, 4, 6, 8]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    assert_eq!(buffer_readbacks(&replies), [(42, expected)]);
+    // Auxiliary pass, two independent passes together, dependent pass, readback.
+    #[cfg(debug_assertions)]
+    assert_eq!(metal.counters().encoders_opened, 4);
+}
