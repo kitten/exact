@@ -3,7 +3,8 @@ var<workgroup> partials: array<u32, 128>;
 fn reduce_block(lane: u32, value: u32) -> u32 {
     partials[lane] = value;
     workgroupBarrier();
-    for (var step = 64u; step > 0u; step /= 2u) {
+    for (var k = 0u; k < 7u; k++) {
+        let step = 64u >> k;
         if lane < step {
             let a = partials[lane];
             let b = partials[lane + step];

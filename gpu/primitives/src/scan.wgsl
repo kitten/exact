@@ -46,7 +46,8 @@ fn run(@builtin(workgroup_id) id: vec3u, @builtin(num_workgroups) grid: vec3u,
     // the next barrier. Keep the running sum local, including the last step.
     var sum = value;
     var bank = 0u;
-    for (var step = 1u; step < 128u; step *= 2u) {
+    for (var k = 0u; k < 7u; k++) {
+        let step = 1u << k;
         sums[bank + lane] = sum;
         workgroupBarrier();
         if lane >= step { sum += sums[bank + lane - step]; }

@@ -77,6 +77,7 @@ fn vulkan_and_metal_bindings() {
     let validator = validator();
     for kernel in [Kernel::Scan, Kernel::Tree, Kernel::Subgroup] {
         let metal = translate_metal(kernel.wgsl(), &[]).unwrap();
+        assert!(!metal.sources[0].contains("loop_bound"), "{kernel:?}");
         let vk = bake_vulkan(kernel.wgsl(), &[&[]], &validator).unwrap();
         vk.verify().unwrap();
         assert_eq!(metal.reflection, vk.reflection);
