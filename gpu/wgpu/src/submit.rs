@@ -68,6 +68,17 @@ impl WgpuDevice {
                     Some("unsupported storage layout; fix: choose a writable format for this device".into()),
                 Command::CreateBindGroupLayout(_, entries) if entries.iter().any(|b| b.kind == BindingKind::TextureHeap) =>
                     Some("texture heaps require native Metal or Vulkan".into()),
+                // Native storage grants enable adapter-specific format features globally.
+                // Keep color attachments within the browser contract.
+                Command::CreateRenderPipeline(_, d) if d.targets.iter().any(|t|
+                    t.blend.is_some() && matches!(t.format, Format::R32Float | Format::R32Uint)) =>
+                    Some("unsupported color blending; fix: disable blending or choose a blendable format".into()),
+                Command::CreateRenderPipeline(_, d) if d.samples == SampleCount::Four
+                    && d.targets.iter().any(|t| t.format == Format::R32Uint) =>
+                    Some("R32Uint multisampling; fix: use a single sample".into()),
+                Command::CreateTexture(_, d) | Command::CreateMipTexture(_, d, _)
+                    if d.format == Format::R32Uint && d.samples == SampleCount::Four =>
+                    Some("R32Uint multisampling; fix: use a single sample".into()),
                 Command::CreateBuffer(_, d) => (d.size > max_bytes).then(|| {
                     format!(
                         "{} of {} bytes exceeds the device's limit of {max_bytes} bytes; fix: put at most {max_bytes} bytes in one buffer, counting everything that shares it",
@@ -475,7 +486,18 @@ impl WgpuDevice {
                 // flush the batch before changing any source data.
                 let scope = self.raw.push_error_scope(wgpu::ErrorFilter::Validation);
                 let (batch_start, mut enc) = self.open_pass_encoder(&mut encoder, start as u32);
-                self.copy_blocks(&mut enc, &frame.commands[i]);
+                // One recording scope for the run, plus the existing scope around
+                // finish() for errors deferred by native encoders.
+                loop {
+                    self.copy_blocks(&mut enc, &frame.commands[i]);
+                    if !matches!(
+                        frame.commands.get(i + 1),
+                        Some(Command::CopyBlocks { .. } | Command::CopyBlockRegion { .. })
+                    ) {
+                        break;
+                    }
+                    i += 1;
+                }
                 self.errors
                     .push((self.current, start as u32, Box::pin(scope.pop())));
                 self.park_pass_encoder(&mut encoder, batch_start, enc);
