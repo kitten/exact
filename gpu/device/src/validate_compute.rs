@@ -120,7 +120,7 @@ pub(crate) fn validate_compute_binding(
                 )?;
             } else {
                 require(
-                    d.format != Format::R32Uint && d.format != Format::Depth32Float,
+                    d.format != Format::R32Uint && !d.format.is_depth(),
                     "unfilterable float texture format; fix: bind a float or normalized colour texture",
                 )?;
             }

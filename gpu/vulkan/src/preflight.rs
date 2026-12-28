@@ -350,8 +350,7 @@ impl<'a> Preflight<'a> {
                         BindingResource::Texture(v) => {
                             let desc = view.attachment(&v)?;
                             if desc.samples != SampleCount::One
-                                || (desc.format == Format::Depth32Float)
-                                    != (kind == BindingKind::DepthTexture)
+                                || desc.format.is_depth() != (kind == BindingKind::DepthTexture)
                             {
                                 return Err("Vulkan sampled image kind mismatch; fix: use a single-sample view of the declared kind".into());
                             }

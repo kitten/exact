@@ -106,11 +106,15 @@ impl Capabilities {
         self.0 & (1 << capability as u32) != 0
     }
 }
-variants!(Format { Rgba8Unorm=0, Rgba8UnormSrgb=1, Bgra8Unorm=2, Bgra8UnormSrgb=3, Depth32Float=4, R8Unorm=5, Rgba16Float=6, Rg16Float=7, R32Uint=8, R32Float=9, Astc4x4Unorm=10, Astc4x4UnormSrgb=11, Astc8x8Unorm=12, Astc8x8UnormSrgb=13, Bc7RgbaUnorm=14, Bc7RgbaUnormSrgb=15, Bc4RUnorm=16, Bc5RgUnorm=17, #[native_only = "wasm32"] R64Uint=18 });
+variants!(Format { Rgba8Unorm=0, Rgba8UnormSrgb=1, Bgra8Unorm=2, Bgra8UnormSrgb=3, Depth32Float=4, R8Unorm=5, Rgba16Float=6, Rg16Float=7, R32Uint=8, R32Float=9, Astc4x4Unorm=10, Astc4x4UnormSrgb=11, Astc8x8Unorm=12, Astc8x8UnormSrgb=13, Bc7RgbaUnorm=14, Bc7RgbaUnormSrgb=15, Bc4RUnorm=16, Bc5RgUnorm=17, #[native_only = "wasm32"] R64Uint=18, Depth16Unorm=19 });
 impl Format {
+    pub const fn is_depth(&self) -> bool {
+        matches!(self, Self::Depth32Float | Self::Depth16Unorm)
+    }
     pub fn bytes_per_pixel(&self) -> u32 {
         match self {
             Self::R8Unorm => 1,
+            Self::Depth16Unorm => 2,
             #[cfg(not(target_arch = "wasm32"))]
             Self::R64Uint => 8,
             Self::Rgba16Float => 8,

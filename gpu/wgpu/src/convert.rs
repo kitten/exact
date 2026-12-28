@@ -10,6 +10,7 @@ pub(crate) fn format(v: d::Format) -> wgpu::TextureFormat {
         d::Format::Rgba8UnormSrgb => wgpu::TextureFormat::Rgba8UnormSrgb,
         d::Format::Bgra8Unorm => wgpu::TextureFormat::Bgra8Unorm,
         d::Format::Bgra8UnormSrgb => wgpu::TextureFormat::Bgra8UnormSrgb,
+        d::Format::Depth16Unorm => wgpu::TextureFormat::Depth16Unorm,
         d::Format::Depth32Float => wgpu::TextureFormat::Depth32Float,
         d::Format::R8Unorm => wgpu::TextureFormat::R8Unorm,
         d::Format::Rgba16Float => wgpu::TextureFormat::Rgba16Float,

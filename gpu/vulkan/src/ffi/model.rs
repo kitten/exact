@@ -28,7 +28,7 @@ pub enum Model {
     RenderPass1,
     /// The executing driver without optional format features the tables let a device lack:
     /// blending of `R8_UNORM`, attachment use of `R16G16B16A16_SFLOAT`, vertex fetch of
-    /// `R32G32B32_SFLOAT` and linear filtering of `D32_SFLOAT`.
+    /// `R32G32B32_SFLOAT` and linear filtering of `D16_UNORM` and `D32_SFLOAT`.
     NarrowFormats,
 }
 
@@ -290,7 +290,7 @@ impl Model {
         }
     }
 
-    /// Both minimum profiles use D32 depth attachments without linear filtering.
+    /// Both minimum profiles use D16 and D32 depth attachments without linear filtering.
     fn format(self, format: vk::Format) -> (F, F) {
         if self == Self::NarrowFormats {
             let all = F::from_raw(!0);
@@ -298,7 +298,9 @@ impl Model {
                 vk::Format::R8_UNORM => (all & !F::COLOR_ATTACHMENT_BLEND, all),
                 vk::Format::R16G16B16A16_SFLOAT => (all & !F::COLOR_ATTACHMENT, all),
                 vk::Format::R32G32B32_SFLOAT => (all, all & !F::VERTEX_BUFFER),
-                vk::Format::D32_SFLOAT => (all & !F::SAMPLED_IMAGE_FILTER_LINEAR, all),
+                vk::Format::D32_SFLOAT | vk::Format::D16_UNORM => {
+                    (all & !F::SAMPLED_IMAGE_FILTER_LINEAR, all)
+                }
                 _ => (all, all),
             };
         }
@@ -322,7 +324,7 @@ impl Model {
             }
             // Depth attachment is mandatory for X8_D24 or D32_SFLOAT; this model takes
             // D32_SFLOAT. Linear filtering of it is optional.
-            vk::Format::D32_SFLOAT => (
+            vk::Format::D32_SFLOAT | vk::Format::D16_UNORM => (
                 transfer | F::SAMPLED_IMAGE | F::BLIT_SRC | F::DEPTH_STENCIL_ATTACHMENT,
                 F::empty(),
             ),
@@ -383,7 +385,7 @@ fn image_counts(m: Model, format: vk::Format, usage: vk::ImageUsageFlags) -> vk:
         ..Default::default()
     };
     m.limits(&mut l);
-    let depth = format == vk::Format::D32_SFLOAT;
+    let depth = matches!(format, vk::Format::D32_SFLOAT | vk::Format::D16_UNORM);
     let mut counts = vk::SampleCountFlags::from_raw(!0);
     if usage.contains(vk::ImageUsageFlags::SAMPLED) {
         counts &= if depth {
