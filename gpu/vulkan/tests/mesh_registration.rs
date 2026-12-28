@@ -127,6 +127,16 @@ fn storage_windows_respect_ranges_alignment_and_layout() {
     assert_eq!(FIRST.range(192), Some(128));
     assert_eq!(LAST.range(192), None);
     assert_eq!(LAST.range(224), Some(32));
+    use exact_gpu_device::{Binding, BindingResource, Handle};
+    let slice = |size| Binding {
+        binding: 2,
+        resource: BindingResource::Buffer(Handle::new(5, 1), 256, size),
+    };
+    assert_eq!(FIRST.resolve(&[slice(192)]), Ok((5, 320, 128)));
+    assert_eq!(LAST.resolve(&[slice(224)]), Ok((5, 448, 32)));
+    assert!(LAST.resolve(&[slice(192)]).is_err());
+    assert!(FIRST.resolve(&[slice(191)]).is_err());
+    assert!(FIRST.resolve(&[]).is_err());
     let mut p = program();
     p.storage = Some(storage);
     assert!(!supported(&p, false, false));
