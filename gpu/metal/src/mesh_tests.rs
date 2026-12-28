@@ -560,12 +560,16 @@ fn mesh_pipeline_reflects_but_does_not_build_its_portable_functions() {
     let Some(mut device) = mesh_device(&[NATIVE]) else {
         return;
     };
+    #[cfg(debug_assertions)]
+    device.reset_counters();
     submit(
         &mut device,
         1,
-        &setup(&[("vs_mesh", "fs"), ("vs_portable", "fs")]),
+        &setup(&[("vs_mesh", "fs"), ("vs_portable", "fs"), ("vs_mesh", "fs")]),
     )
     .unwrap();
+    #[cfg(debug_assertions)]
+    assert_eq!(device.counters().libraries_loaded, 1);
     let built = |id| {
         let Object::Pipeline(p) = &device.resources[&(Kind::RenderPipeline as u32, id)] else {
             unreachable!()
@@ -579,7 +583,7 @@ fn mesh_pipeline_reflects_but_does_not_build_its_portable_functions() {
     assert_eq!(built(1), (false, 2, counted));
 
     let refusal = device
-        .check(&create(2, |d| d.layout = h(1), "vs_mesh"))
+        .check(&create(3, |d| d.layout = h(1), "vs_mesh"))
         .unwrap_err();
     assert!(
         refusal.reason.starts_with("baked shader binding"),
@@ -590,9 +594,9 @@ fn mesh_pipeline_reflects_but_does_not_build_its_portable_functions() {
     for stage in &mut stored.stages {
         stage.entry_msl = "absent".into();
     }
-    let refusal = submit(&mut device, 2, &create(2, |_| (), "vs_portable")).unwrap_err();
+    let refusal = submit(&mut device, 2, &create(3, |_| (), "vs_portable")).unwrap_err();
     assert_eq!(refusal.reason, "missing function in Metal library");
-    submit(&mut device, 3, &create(2, |_| (), "vs_mesh")).unwrap();
+    submit(&mut device, 3, &create(3, |_| (), "vs_mesh")).unwrap();
 }
 
 #[test]

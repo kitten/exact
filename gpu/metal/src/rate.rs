@@ -1,6 +1,10 @@
 use super::*;
+use std::rc::Rc;
 
-pub(super) struct RateMap {
+pub(super) type RateMap = Rc<RateMapData>;
+
+pub(super) struct RateMapData {
+    physical: Size,
     pub screen: Size,
     pub raw: Obj<dyn MTLRasterizationRateMap>,
     horizontal: Vec<f32>,
@@ -44,13 +48,31 @@ impl MetalDevice {
         })??;
         self.rate_maps.insert(
             pass,
-            RateMap {
+            Rc::new(RateMapData {
+                physical,
                 screen,
                 raw,
                 horizontal: horizontal.to_vec(),
                 vertical: vertical.to_vec(),
-            },
+            }),
         );
+        Ok(physical)
+    }
+
+    /// Bind the current map of `source_pass` to `pass` and return its physical
+    /// size. Clearing or replacing either binding leaves the other intact.
+    pub fn share_rasterization_rate_map(
+        &mut self,
+        source_pass: u32,
+        pass: u32,
+    ) -> Result<Size, String> {
+        let map = self
+            .rate_maps
+            .get(&source_pass)
+            .ok_or("Metal source pass has no rasterization rate map")?
+            .clone();
+        let physical = map.physical;
+        self.rate_maps.insert(pass, map);
         Ok(physical)
     }
 
@@ -59,8 +81,14 @@ impl MetalDevice {
     }
 
     pub(super) fn restore_rate_maps(&mut self, previous: &Self) -> Result<(), String> {
+        let mut restored = BTreeMap::new();
         for (&pass, map) in &previous.rate_maps {
-            self.set_rasterization_rate_map(pass, map.screen, &map.horizontal, &map.vertical)?;
+            let source = *restored.entry(Rc::as_ptr(map)).or_insert(pass);
+            if source == pass {
+                self.set_rasterization_rate_map(pass, map.screen, &map.horizontal, &map.vertical)?;
+            } else {
+                self.share_rasterization_rate_map(source, pass)?;
+            }
         }
         Ok(())
     }
