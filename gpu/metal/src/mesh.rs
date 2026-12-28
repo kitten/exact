@@ -152,10 +152,14 @@ impl MetalDevice {
 
 #[cfg(target_os = "macos")]
 fn valid(programs: &[MeshProgram]) -> bool {
+    let name = |s: &str| !s.is_empty() && !s.contains('\0');
     programs.iter().enumerate().all(|(i, p)| {
-        !p.vertex.is_empty()
+        name(p.vertex)
             && !p.library.is_empty()
-            && !p.mesh.is_empty()
+            && name(p.mesh)
+            && p.object.is_none_or(name)
+            && p.fragment.is_none_or(name)
+            && p.compute.is_none_or(|(a, b)| name(a) && name(b) && a != b)
             && p.grid_offset.is_multiple_of(4)
             && (1..=1024).contains(&p.mesh_threads)
             && (1..=1024).contains(&p.object_threads)
@@ -168,17 +172,23 @@ fn valid(programs: &[MeshProgram]) -> bool {
                     stage.len() <= 31
                         && stage
                             .iter()
-                            .all(|b| !matches!(b,MeshBuffer::Binding{group,..} if *group>=8))
+                            .all(|b| !matches!(b, MeshBuffer::Binding { group, .. } if *group >= 8))
                 })
             && programs[..i].iter().all(|other| {
                 other.vertex != p.vertex
-                    && !matches!((p.compute,other.compute),(Some((a,_)),Some((b,_))) if a==b)
+                    && !matches!((p.compute, other.compute), (Some((a, _)), Some((b, _))) if a == b)
             })
     })
 }
 
 #[cfg(target_os = "macos")]
 impl MeshProgram {
+    pub(super) fn grid(&self, offset: u64, size: u64) -> Option<u64> {
+        offset
+            .checked_add(self.grid_offset)
+            .filter(|start| start.checked_add(12).is_some_and(|end| end <= size))
+    }
+
     pub(super) fn create(
         &self,
         device: &ProtocolObject<dyn MTLDevice>,
@@ -233,9 +243,8 @@ impl MeshProgram {
         indirect: &ProtocolObject<dyn MTLBuffer>,
         offset: u64,
     ) -> Result<(), String> {
-        let grid = offset
-            .checked_add(self.grid_offset)
-            .filter(|&n| n <= (indirect.length() as u64).saturating_sub(12))
+        let grid = self
+            .grid(offset, indirect.length() as u64)
             .ok_or("mesh grid outside indirect buffer")?;
         for (stage, bindings) in [
             self.object_buffers,
@@ -293,147 +302,5 @@ impl MeshProgram {
 }
 
 #[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-
-    const fn program() -> MeshProgram {
-        MeshProgram {
-            vertex: "portable",
-            compute: Some(("produce", "produce_grid")),
-            library: &[1],
-            object: Some("object"),
-            mesh: "mesh",
-            fragment: None,
-            object_buffers: &[MeshBuffer::Indirect { minimum: 16 }],
-            mesh_buffers: &[MeshBuffer::Binding {
-                group: 7,
-                binding: 2,
-                minimum: 8,
-            }],
-            fragment_buffers: &[],
-            object_threads: 32,
-            mesh_threads: 32,
-            payload_bytes: 16,
-            max_mesh_groups: 1,
-            grid_offset: 16,
-        }
-    }
-
-    #[test]
-    fn mesh_producer_validates_the_selected_workgroup_and_binding_size() {
-        let variant = exact_gpu_bake::bake_metal(
-            "@group(0) @binding(0) var<storage,read> data: array<u32, 16>;
-             @compute @workgroup_size(1) fn produce() {}
-             @compute @workgroup_size(1) fn produce_grid() { let x = data[0]; }
-             @compute @workgroup_size(2) fn larger_grid() {}",
-            &[],
-            crate::target(),
-            exact_gpu_manifest::MetalMathMode::Safe,
-        )
-        .unwrap();
-        let key = variant.key;
-        let shader = Handle::new(0, 1);
-        let group = Handle::new(0, 1);
-        let layout = Handle::new(0, 1);
-        let frame = Frame {
-            bytes: b"produce".to_vec(),
-            commands: vec![
-                Command::CreateBakedShaderModule(shader, key, Capabilities::default()),
-                Command::CreateBindGroupLayout(
-                    group,
-                    vec![BindingLayout {
-                        binding: 0,
-                        visibility: Stages::Compute,
-                        kind: BindingKind::StorageRead,
-                    }],
-                ),
-                Command::CreatePipelineLayout(layout, vec![group]),
-                Command::CreateComputePipeline(
-                    Handle::new(0, 1),
-                    ComputePipelineDesc {
-                        layout,
-                        shader,
-                        entry: ByteRange {
-                            offset: 0,
-                            length: 7,
-                        },
-                    },
-                ),
-            ],
-        };
-        let mut device = MetalDevice::new(Capabilities::default()).unwrap();
-        device.register_shaders(vec![variant]).unwrap();
-        assert!(device.check(&frame).unwrap().2.is_empty());
-        const MATCH: &[MeshProgram] = &[program()];
-        const MISMATCH: &[MeshProgram] = &[MeshProgram {
-            compute: Some(("produce", "larger_grid")),
-            ..program()
-        }];
-        assert!(device.mesh_programs.set(key, key, MISMATCH));
-        let refusal = device.check(&frame).expect_err("different workgroup");
-        assert_eq!(refusal.command_index, 3);
-        assert!(refusal.reason.contains("workgroup size differs"));
-        assert!(device.mesh_programs.set(key, key, MATCH));
-        assert_eq!(&*device.check(&frame).unwrap().2[&0], &[((0, 0), 64)]);
-    }
-
-    #[test]
-    fn mesh_lookup_scopes_the_draw_and_its_grid_producer_independently() {
-        const FIRST: &[MeshProgram] = &[program()];
-        const SECOND: &[MeshProgram] = &[MeshProgram {
-            mesh: "mesh2",
-            compute: Some(("produce", "produce_grid2")),
-            ..program()
-        }];
-        let a = ShaderKey([1; 32]);
-        let b = ShaderKey([2; 32]);
-        let mut programs = Programs {
-            legacy: FIRST,
-            ..Programs::default()
-        };
-        assert!(programs.draw(b, b"portable").is_some());
-        assert_eq!(programs.compute(a, b"produce"), b"produce_grid");
-        assert!(programs.set(a, b, FIRST));
-        assert!(programs.draw(b, b"portable").is_none());
-        assert_eq!(programs.compute(a, b"produce"), b"produce");
-        assert!(!programs.set(b, b, SECOND));
-        assert!(programs.draw(b, b"portable").is_none());
-        assert!(programs.set(b, a, SECOND));
-        assert_eq!(programs.draw(a, b"portable").unwrap().mesh, "mesh");
-        assert_eq!(programs.draw(b, b"portable").unwrap().mesh, "mesh2");
-        assert_eq!(programs.compute(a, b"produce"), b"produce_grid2");
-        assert_eq!(programs.compute(b, b"produce"), b"produce_grid");
-        assert!(programs.set(b, a, &[]));
-        assert_eq!(programs.compute(a, b"produce"), b"produce");
-        assert_eq!(programs.compute(b, b"produce"), b"produce_grid");
-    }
-
-    #[test]
-    fn mesh_registration_rejects_ambiguous_entries_and_invalid_slots() {
-        assert!(valid(&[program()]));
-        assert!(!valid(&[program(), program()]));
-        assert!(!valid(&[
-            program(),
-            MeshProgram {
-                vertex: "other",
-                ..program()
-            }
-        ]));
-        assert!(!valid(&[MeshProgram {
-            grid_offset: 3,
-            ..program()
-        }]));
-        assert!(!valid(&[MeshProgram {
-            object: None,
-            ..program()
-        }]));
-        assert!(!valid(&[MeshProgram {
-            mesh_buffers: &[MeshBuffer::Binding {
-                group: 8,
-                binding: 0,
-                minimum: 4
-            }],
-            ..program()
-        }]));
-    }
-}
+#[path = "mesh_tests.rs"]
+mod tests;
