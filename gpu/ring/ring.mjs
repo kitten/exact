@@ -206,9 +206,9 @@ export function recordedFrame(input,arenaLength) {
   v.setBigUint64(r.end,hash(out.subarray(0,r.end)),true);return out;
 }
 const choice=v=>v.name.replace(/([a-z])([A-Z])/g,'$1-$2').toLowerCase();
-const format=v=>{const m={Astc4x4Unorm:'astc-4x4-unorm',Astc4x4UnormSrgb:'astc-4x4-unorm-srgb',Astc8x8Unorm:'astc-8x8-unorm',Astc8x8UnormSrgb:'astc-8x8-unorm-srgb',Bc7RgbaUnorm:'bc7-rgba-unorm',Bc7RgbaUnormSrgb:'bc7-rgba-unorm-srgb'};return m[v.name]??v.name.toLowerCase().replace('srgb','-srgb');};
-const blockSize=name=>name.startsWith('Astc8x8')?8:name.startsWith('Astc4x4')||name.startsWith('Bc7')?4:1;
-const blockBytes=name=>blockSize(name)>1?16:name==='R8Unorm'?1:name==='Rgba16Float'?8:4;
+const format=v=>{const m={Astc4x4Unorm:'astc-4x4-unorm',Astc4x4UnormSrgb:'astc-4x4-unorm-srgb',Astc8x8Unorm:'astc-8x8-unorm',Astc8x8UnormSrgb:'astc-8x8-unorm-srgb',Bc4RUnorm:'bc4-r-unorm',Bc5RgUnorm:'bc5-rg-unorm',Bc7RgbaUnorm:'bc7-rgba-unorm',Bc7RgbaUnormSrgb:'bc7-rgba-unorm-srgb'};return m[v.name]??v.name.toLowerCase().replace('srgb','-srgb');};
+const blockSize=name=>name.startsWith('Astc8x8')?8:name.startsWith('Astc4x4')||name.startsWith('Bc')?4:1;
+const blockBytes=name=>name==='Bc4RUnorm'?8:blockSize(name)>1?16:name==='R8Unorm'?1:name==='Rgba16Float'?8:4;
 const rowPitch=bytes=>Math.ceil(bytes/256)*256;
 const scalar=v=>{const b=new ArrayBuffer(4),d=new DataView(b);d.setUint32(0,v,true);return d.getFloat32(0,true);};
 const blend=b=>({srcFactor:choice(b.src),dstFactor:choice(b.dst),operation:choice(b.operation)});
@@ -464,7 +464,7 @@ export class RingDevice {
       case 'CreateBindGroupLayout':
         for(const e of c.entries) {
           if(!(e.visibility.tag<3||(computeCommands&&e.visibility.tag===3)))fail('binding visibility');
-          if(!(e.kind.tag<7||(computeCommands&&e.kind.tag<=12)))fail('binding kind');
+          if(!(e.kind.tag<7||(computeCommands&&e.kind.tag!==13&&e.kind.tag<=16)))fail('binding kind');
         }break;
       case 'CreateTextureView':get('Texture',c.texture);break;
       case 'CreateBindGroup':
@@ -799,6 +799,7 @@ export class RingDevice {
             else if(e.kind.name==='StorageTextureWriteRgba16Float')b.storageTexture={access:'write-only',format:'rgba16float'};
             else if(e.kind.name==='StorageTextureWriteR32Float')b.storageTexture={access:'write-only',format:'r32float'};
             else if(e.kind.name==='StorageTextureWriteRgba8Unorm')b.storageTexture={access:'write-only',format:'rgba8unorm'};
+            else if(e.kind.tag>=14&&e.kind.tag<=16)b.storageTexture={access:'write-only',format:e.kind.name.slice('StorageTextureWrite'.length).toLowerCase()};
             else if(e.kind.name==='TextureUnfilterable')b.texture={sampleType:'unfilterable-float'};
             else if(e.kind.name==='TextureUint')b.texture={sampleType:'uint'};
             else fail('binding kind');

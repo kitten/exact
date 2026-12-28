@@ -216,7 +216,9 @@ tags!(BindingKind, 0 => BindingKind::Uniform, 1 => BindingKind::StorageRead, 2 =
     6 => BindingKind::TextureArray, 7 => BindingKind::StorageReadWrite,
     8 => BindingKind::StorageTextureWriteRgba16Float, 9 => BindingKind::StorageTextureWriteR32Float,
     10 => BindingKind::StorageTextureWriteRgba8Unorm, 11 => BindingKind::TextureUnfilterable,
-    12 => BindingKind::TextureUint);
+    12 => BindingKind::TextureUint, 13 => BindingKind::TextureHeap,
+    14 => BindingKind::StorageTextureWriteR32Uint, 15 => BindingKind::StorageTextureWriteRg16Float,
+    16 => BindingKind::StorageTextureWriteR8Unorm);
 
 const fn width<S, T: Field>(_: fn(&S) -> &T) -> usize {
     T::MIN

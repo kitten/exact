@@ -55,6 +55,10 @@ fn group(bindings: &[BindingLayout]) -> String {
             StorageTextureWriteRgba8Unorm => "st8u",
             TextureUnfilterable => "tu",
             TextureUint => "ti",
+            TextureHeap => "heap",
+            StorageTextureWriteR32Uint => "st32ui",
+            StorageTextureWriteRg16Float => "stg16f",
+            StorageTextureWriteR8Unorm => "str8u",
         };
         let stages = match b.visibility {
             Stages::Vertex => "v",

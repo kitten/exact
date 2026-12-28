@@ -306,6 +306,7 @@ fn viewport(
 /// What a draw reads of its pipeline.
 #[derive(Clone, Copy)]
 struct Bound {
+    pages: bool,
     index: u32,
     layout: vk::PipelineLayout,
     groups: u32,
@@ -343,6 +344,7 @@ impl RenderState {
                 encoder.bind_pipeline(p.raw.raw);
                 count.pipeline_binds(1);
                 self.pipeline = Some(Bound {
+                    pages: encoder.cx.page_mesh.is_some() && p.layout.page_stream(),
                     index: h.index,
                     layout: p.layout.raw.raw,
                     groups: p.groups() as u32,
@@ -422,6 +424,9 @@ impl RenderState {
                         encoder.draw_indexed(s, *base, instances);
                         count.draw_indices(u64::from(s.end - s.start));
                         count.draw_instances(u64::from(instances.end - instances.start));
+                    }
+                    DrawIndirect(h, 16) if pipeline.pages => {
+                        encoder.draw_pages(r.buffer(h.index));
                     }
                     DrawIndirect(h, o) | DrawIndexedIndirect(h, o) => {
                         encoder.draw_indirect(

@@ -81,4 +81,12 @@ fn main() {
         .compile("exact_gpu_metal_availability");
     println!("cargo:rustc-link-lib=framework=QuartzCore");
     compile_clamp_kernel(&os, sim, macabi);
+    if os == "macos" {
+        println!("cargo:rerun-if-changed=shim/pages.m");
+        cc::Build::new()
+            .file("shim/pages.m")
+            .flag("-fobjc-arc")
+            .flag("-mmacosx-version-min=13.0")
+            .compile("exact_pages");
+    }
 }

@@ -6,14 +6,15 @@ use std::{fs, path::Path};
 // + memory that Android's window system shows: made, held, let go, imported and freed (5).
 const BASE: usize = 95 + 3 + 11 + 5 + 5 + 5;
 // LLP 1187.003 adds two production call sites and five driver-fixture calls.
-const RUNTIME: [(&str, usize); 5] = [
+const RUNTIME: [(&str, usize); 6] = [
+    ("src/ffi/pages.rs", 3), // Paged mesh draws and descriptor updates.
     ("src/ffi.rs", 12), // Includes the original eleven loader calls.
     ("src/ffi/provider.rs", 1),
     ("src/ffi/borrowed.rs", 0),
     ("src/ffi/provider/tests.rs", 4),
     ("src/ffi/borrowed/tests.rs", 1),
 ];
-const CEILING: usize = BASE + 2 + 5;
+const CEILING: usize = BASE + 2 + 5 + 3;
 
 fn blocks(path: &Path, source: &str) -> Result<usize, String> {
     let ffi = path == Path::new("src/ffi.rs") || path.starts_with("src/ffi");

@@ -32,7 +32,7 @@ pub use ffi::layer_memory::LayerMemory;
 pub use ffi::pacing::{AndroidUpdateSource, AndroidWindow};
 #[cfg(feature = "runtime-creation")]
 pub use ffi::provider::VulkanProvider;
-pub use ffi::{VulkanAdapter, clock::monotonic_ns};
+pub use ffi::{PageMesh, VulkanAdapter, clock::monotonic_ns};
 mod generation;
 mod hazards;
 mod host;
@@ -415,6 +415,17 @@ impl<M: Mode> GraphicsQueue<M> {
             staged.insert(
                 key,
                 Rc::new(Shader {
+                    page_modules: if let Some(program) = self.cx.page_program()
+                        && artifact
+                            .reflection
+                            .entries
+                            .iter()
+                            .any(|e| e.name == program.vertex)
+                    {
+                        Some((program.vertex, self.cx.page_modules()?))
+                    } else {
+                        None
+                    },
                     artifact,
                     modules,
                     local_sizes,

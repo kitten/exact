@@ -72,6 +72,14 @@ pub(crate) fn compute_bind(
     unsafe {
         match b {
             Bound::Buffer(buf, off, _) => enc.setBuffer_offset_atIndex(Some(buf), *off, s),
+            Bound::Heap(textures, ids) => {
+                // Tier 2 argument buffers contain one MTLResourceID per
+                // Naga argument wrapper. The group retains all four views.
+                for tex in textures {
+                    enc.useResource_usage(ProtocolObject::from_ref(&**tex), MTLResourceUsage::Read);
+                }
+                enc.setBytes_length_atIndex(NonNull::from(&ids[0]).cast(), size_of_val(ids), s);
+            }
             Bound::Texture(tex) => enc.setTexture_atIndex(Some(tex), s),
             Bound::Sampler(samp) => enc.setSamplerState_atIndex(Some(samp), s),
         }

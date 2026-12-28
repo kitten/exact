@@ -149,9 +149,46 @@ pub(super) fn translate(
         let [name] = <[_; 1]>::try_from(info.entry_point_names)
             .map_err(|_| format!("{}: one translated entry", stage.entry_wgsl))?;
         stage.entry_msl = name.map_err(|e| format!("{}: {e}", stage.entry_wgsl))?;
+        let msl = if is_compute && msl.contains("\n, threadgroup ") {
+            static_scratch(&msl)?
+        } else {
+            msl
+        };
         sources.push(msl);
     }
     Ok((sources, stages))
+}
+
+// Naga emits fixed WGSL workgroup variables as unbound threadgroup
+// references. Exact has no dynamic threadgroup argument table. Declare
+// these variables in the kernel, retaining Naga's initialization and barriers.
+fn static_scratch(msl: &str) -> Result<String, String> {
+    let (head, kernel) = msl
+        .split_once("kernel void ")
+        .ok_or("missing Metal kernel")?;
+    let (args, body) = kernel
+        .split_once(") {\n")
+        .ok_or("missing Metal kernel body")?;
+    let mut result = format!("{head}kernel void ");
+    let mut locals = String::new();
+    for line in args.split_inclusive('\n') {
+        if let Some(arg) = line.strip_prefix(", threadgroup ") {
+            let (ty, name) = arg
+                .trim_end()
+                .split_once("& ")
+                .ok_or("unexpected threadgroup argument")?;
+            locals.push_str(&format!("    threadgroup {ty} {name};\n"));
+        } else {
+            result.push_str(line);
+        }
+    }
+    if locals.is_empty() {
+        return Err("missing static threadgroup scratch".into());
+    }
+    result.push_str(") {\n");
+    result.push_str(&locals);
+    result.push_str(body);
+    Ok(result)
 }
 
 fn take_slot(next: &mut u8, limit: u8, kind: &str) -> Result<u8, String> {
@@ -210,11 +247,11 @@ fn stage_slots(
             buffer: None,
             texture: None,
             sampler: None,
-            binding_array_size: None,
+            binding_array_size: (b.kind == BindingKind::TextureHeap).then_some(4),
         };
         use BindingKind::*;
         match b.kind {
-            Uniform | StorageRead | StorageReadWrite => {
+            Uniform | StorageRead | StorageReadWrite | TextureHeap => {
                 slot.buffer = Some(take_slot(&mut buffers, buffer_limit, "buffer")?);
                 target.buffer = slot.buffer;
             }
@@ -225,6 +262,9 @@ fn stage_slots(
             | TextureUint
             | StorageTextureWriteRgba16Float
             | StorageTextureWriteR32Float
+            | StorageTextureWriteR32Uint
+            | StorageTextureWriteRg16Float
+            | StorageTextureWriteR8Unorm
             | StorageTextureWriteRgba8Unorm => {
                 slot.texture = Some(take_slot(&mut textures, TEXTURE_LIMIT, "texture")?);
                 target.texture = slot.texture;

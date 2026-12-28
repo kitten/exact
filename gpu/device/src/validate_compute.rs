@@ -10,6 +10,9 @@ pub(crate) fn storage_texture_format(kind: BindingKind) -> Option<Format> {
     match kind {
         BindingKind::StorageTextureWriteRgba16Float => Some(Format::Rgba16Float),
         BindingKind::StorageTextureWriteR32Float => Some(Format::R32Float),
+        BindingKind::StorageTextureWriteR32Uint => Some(Format::R32Uint),
+        BindingKind::StorageTextureWriteRg16Float => Some(Format::Rg16Float),
+        BindingKind::StorageTextureWriteR8Unorm => Some(Format::R8Unorm),
         BindingKind::StorageTextureWriteRgba8Unorm => Some(Format::Rgba8Unorm),
         _ => None,
     }
@@ -23,9 +26,14 @@ pub(crate) fn validate_storage_texture_desc(d: &TextureDesc) -> Result<(), Strin
                 && !d.usage.contains(TextureUsage::TRANSIENT)
                 && matches!(
                     d.format,
-                    Format::Rgba16Float | Format::R32Float | Format::R32Uint | Format::Rgba8Unorm
+                    Format::Rgba16Float
+                        | Format::R32Float
+                        | Format::R32Uint
+                        | Format::Rgba8Unorm
+                        | Format::Rg16Float
+                        | Format::R8Unorm
                 ),
-            "storage texture descriptor; fix: use single-sample non-array non-transient Rgba16Float, R32Float, R32Uint or Rgba8Unorm",
+            "storage texture descriptor; fix: use single-sample non-array non-transient Rgba16Float, R32Float, R32Uint, Rg16Float, R8Unorm or Rgba8Unorm",
         )?;
     }
     Ok(())
@@ -186,7 +194,7 @@ impl<'a> Validator<'a> {
                 };
                 let kinds = &self.table.binding_layout(layout)?.kinds;
                 for e in entries {
-                    if let BindingResource::Texture(v) = &e.resource {
+                    for v in e.resource.sampled_views() {
                         let (tex, base, count) = self.table.view_mip(v)?;
                         let kind = kinds[&e.binding];
                         if storage_texture_format(kind).is_some() {
