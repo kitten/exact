@@ -491,6 +491,16 @@ copies!(
     StencilFace
 );
 
+impl PresentTarget {
+    /// The texture the consumer can retain after presentation.
+    pub fn texture(&self) -> &Handle<Texture> {
+        match self {
+            Self::Surface { texture, .. } | Self::SharedTexture(texture) => texture,
+            Self::CompletedImage(image) => &image.texture,
+        }
+    }
+}
+
 impl Frame {
     /// The last present names the picture for the submission receipt. Earlier
     /// targets in a multi-output frame retain their individual surface notices.

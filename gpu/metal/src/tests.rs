@@ -801,7 +801,7 @@ fn placed_texture_clears_between_logical_owners() {
         format: Format::Rgba8Unorm,
         samples: SampleCount::One,
         layers: 0,
-        usage: TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+        usage: TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING,
     };
     let mut f = frame(vec![
         Command::CreateTexture(Handle::new(1, 1), desc.clone()),
@@ -825,7 +825,11 @@ fn placed_texture_clears_between_logical_owners() {
             into: 1,
         },
         Command::Destroy(Kind::Texture, Handle::new(1, 1)),
-        Command::CreateTexture(Handle::new(2, 1), desc),
+        Command::CreateTexture(Handle::new(2, 1), desc.clone()),
+        Command::CreateTexture(Handle::new(3, 1), desc),
+        Command::Present {
+            target: PresentTarget::SharedTexture(Handle::new(3, 1)),
+        },
         Command::ReadTexture {
             texture: Handle::new(2, 1),
             into: 2,
@@ -841,7 +845,7 @@ fn placed_texture_clears_between_logical_owners() {
                 ReplyBody::Readback { id, bytes, .. } => {
                     reads.insert(id, bytes);
                 }
-                ReplyBody::Committed => {}
+                ReplyBody::Committed | ReplyBody::Presentation(Presentation::NotReported) => {}
                 other => panic!("{other:?}"),
             }
         }
