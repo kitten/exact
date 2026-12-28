@@ -309,6 +309,11 @@ function CopyBlocks(r,s){
   const c={tag:41,name:'CopyBlocks',source:read0(r),target:read0(r)};
   s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
 }
+function CopyBlockRegion(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:44,name:'CopyBlockRegion',source:read0(r),offset:r.u64(),bytes_per_row:r.u32(),target:read0(r),region:read47(r),layer:r.u32(),mip:r.u32()};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
 const commandReaders=[];
 commandReaders[0]=CreateBuffer;
 commandReaders[1]=CreateTexture;
@@ -351,6 +356,7 @@ if(computeCommands)commandReaders[38]=ReadBuffer;
 if(computeCommands)commandReaders[39]=CreateTextureViewMip;
 commandReaders[40]=CreateAnisotropicSampler;
 commandReaders[41]=CopyBlocks;
+commandReaders[44]=CopyBlockRegion;
 Object.freeze(commandReaders);
 export function readCommand(tag,r,s){const read=commandReaders[tag];if(!read)r.fail('unknown wire tag');return read(r,s); }
 export const frameMagic="EGPU",frameVersion=5;
