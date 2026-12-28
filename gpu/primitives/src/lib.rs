@@ -282,3 +282,6 @@ impl Plan {
 
 mod table;
 pub use table::TextureTable;
+
+mod heap;
+pub use heap::TextureHeap;
