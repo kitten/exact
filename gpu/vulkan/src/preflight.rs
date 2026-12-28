@@ -351,6 +351,17 @@ impl<'a> Preflight<'a> {
                         }
                     }
                 }
+                if let Some(array) = self
+                    .cx
+                    .mesh_program()
+                    .and_then(|p| p.storage)
+                    .filter(|s| s.matches(layout))
+                    .and_then(|s| s.array)
+                {
+                    for window in array.windows {
+                        window.resolve(entries)?;
+                    }
+                }
             }
             CreatePipelineLayout(_, groups) => {
                 let sets = groups

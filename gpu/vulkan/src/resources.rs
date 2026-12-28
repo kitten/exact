@@ -552,20 +552,11 @@ impl Group {
         if let Some(array) = layout.storage.and_then(|s| s.array) {
             let mut infos = Vec::with_capacity(array.windows.len());
             for window in array.windows {
-                let Some(BindingResource::Buffer(h, offset, size)) = entries
-                    .iter()
-                    .find(|e| e.binding == window.binding)
-                    .map(|e| &e.resource)
-                else {
-                    return Err("mesh storage source missing".to_string().into());
-                };
-                let length = window
-                    .range(*size)
-                    .ok_or("mesh window outside bound slice".to_string())?;
+                let (index, offset, length) = window.resolve(entries).map_err(str::to_owned)?;
                 infos.push(
                     vk::DescriptorBufferInfo::default()
-                        .buffer(r.buffer(h.index).raw())
-                        .offset(offset + window.offset)
+                        .buffer(r.buffer(index).raw())
+                        .offset(offset)
                         .range(length),
                 );
             }
