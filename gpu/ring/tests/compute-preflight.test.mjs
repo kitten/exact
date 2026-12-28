@@ -415,6 +415,25 @@ test('new storage formats reach the WebGPU layout', async () => {
   } finally { device.free(); }
 });
 
+test('base-level compressed writes validate payload and layer before execution', async () => {
+  for (const [length, layer] of [[7, 0], [8, 1]]) {
+    const gpu = makeComputeGpu(['texture-compression-bc']);
+    let writes = 0;
+    gpu.raw.queue.writeTexture = () => { writes++; };
+    const device = new RingDevice(gpu.raw);
+    try {
+      device.submit_bytes(1n, encodeFrame({ commands: [
+        { name: 'CreateTexture', handle: h(1), desc: { size: { width: 4, height: 4 }, format: { name: 'Bc4RUnorm' }, usage: 2, samples: { name: 'One' }, layers: 0 } },
+        { name: 'WriteTexture', texture: h(1), region: { x: 0, y: 0, width: 4, height: 4 },
+          bytes: { offset: 0, length }, bytes_per_row: 8, layer },
+      ], bytes: new Uint8Array(length) }));
+      const replies = await drain(device);
+      assert.match(show(replies), /texture write (bounds|rows)/);
+      assert.equal(writes, 0);
+    } finally { device.free(); }
+  }
+});
+
 test('BC4 and BC5 use one compressed block for a four by four mip', async () => {
   for (const [name, format, length] of [['Bc4RUnorm', 'bc4-r-unorm', 8], ['Bc5RgUnorm', 'bc5-rg-unorm', 16]]) {
     const gpu = makeComputeGpu(['texture-compression-bc']);
