@@ -7,6 +7,7 @@ export function webGpuDeviceDescriptor(adapter,optionalFeatures=[]) {
   const f=adapter?.features,requiredFeatures=f?.has?optionalFeatures.filter(n=>f.has(n)):[];
   return requiredFeatures.length?{requiredFeatures}:undefined;
 }
+const extendedStorage=raw=>computeCommands&&!!raw.features?.has('texture-formats-tier1');
 const capabilitiesOf=raw=>{
   const f=raw?.features;let bits=0;
   if(f?.has){for(const [k,v] of FEATURES)if(f.has(k))bits|=v;if(gpuTimestamps&&f.has('timestamp-query'))bits|=256;}
@@ -399,6 +400,11 @@ export class RingDevice {
   #live(){if(this.#closed)throw Error('session released; fix: open a new session');}
   generation(){this.#live();return this.#epoch;}
   capabilities(){this.#live();return this.#caps;}
+  supportsStorageWrite(name){
+    this.#live();
+    return computeCommands&&(['Rgba8Unorm','Rgba16Float','R32Float','R32Uint'].includes(name)||
+      (['R8Unorm','Rg16Float'].includes(name)&&extendedStorage(this.#raw)));
+  }
   adapter(){this.#live();const a=this.#raw.adapterInfo;return Object.fromEntries(['vendor','architecture','device','description','isFallbackAdapter'].map(k=>[k,a[k]]));}
   lost(){this.#live();return this.#loss;}
   pending(){this.#live();return !!(this.#staged||this.#waiting.length||this.#tasks.size||this.#replies.length);}
@@ -555,7 +561,7 @@ export class RingDevice {
       if(computeCommands&&(
         (c.name==='CreateBindGroupLayout'&&c.entries.some(e=>e.kind.name==='StorageTextureWriteRg16Float'||e.kind.name==='StorageTextureWriteR8Unorm'))||
         ((c.name==='CreateTexture'||mipCommands&&c.name==='CreateMipTexture')&&c.desc.usage&32&&['Rg16Float','R8Unorm'].includes(c.desc.format.name))
-      )&&!this.#raw.features?.has('texture-formats-tier1'))fail('storage format requires texture-formats-tier1','choose a supported storage format');
+      )&&!extendedStorage(this.#raw))fail('storage format requires texture-formats-tier1','choose a supported storage format');
       if(c.name==='CreateRenderPipeline'){this.#arena(frame,c.desc.vertex_entry);if(c.desc.fragment_entry)this.#arena(frame,c.desc.fragment_entry);}
       if(c.name==='CreateAnisotropicSampler'){
         const d=c.desc;
@@ -1026,7 +1032,9 @@ export class RingDevice {
     try {
       raw=await this.#request();
       this.#live();if(this.#recovery!==attempt)throw Error('recovery cancelled; fix: recover the live session');
-      if((capabilitiesOf(raw)&this.#caps)!==this.#caps)throw Error('recovered device lacks granted capabilities; fix: open a new session');
+      if((capabilitiesOf(raw)&this.#caps)!==this.#caps||
+         (extendedStorage(this.#raw)&&!extendedStorage(raw)))
+        throw Error('recovered device lacks granted capabilities; fix: open a new session');
       for(const s of this.#surfaces.values())this.#configure(raw,s.canvas,s.canvas.width,s.canvas.height,s.alphaMode);
       this.#validator?.reset(this.#epoch+1,[...this.#surfaces.keys()]);
       this.#validator?.capabilities?.(this.#caps);

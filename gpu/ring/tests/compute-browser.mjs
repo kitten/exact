@@ -254,19 +254,44 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3<u32>) {
       check(dv2.getUint32(0, true) === 300 && dv2.getUint32(4, true) === 448, 'follow-up slice readback mismatch');
 
       if (raw.features.has('texture-formats-tier1')) {
-        const commands = ['R8Unorm', 'Rg16Float'].flatMap((name, i) => [
-          { name: 'CreateTexture', handle: h(20 + i), desc: { size: { width: 4, height: 4 }, format: { name }, usage: 32, samples: { name: 'One' }, layers: 0 } },
+        const formats = ['R8Unorm', 'Rg16Float'];
+        const source = utf8(`
+@group(0) @binding(0) var mask: texture_storage_2d<r8unorm, write>;
+@group(0) @binding(1) var pair: texture_storage_2d<rg16float, write>;
+@compute @workgroup_size(1)
+fn store_pair() {
+  textureStore(mask, vec2i(0), vec4f(1.0));
+  textureStore(pair, vec2i(0), vec4f(0.5, -1.0, 0.0, 0.0));
+}`);
+        const entry = utf8('store_pair');
+        const commands = formats.flatMap((name, i) => [
+          { name: 'CreateTexture', handle: h(20 + i), desc: { size: { width: 1, height: 1 }, format: { name }, usage: 33, samples: { name: 'One' }, layers: 0 } },
           { name: 'CreateTextureView', handle: h(20 + i), texture: h(20 + i) },
-          { name: 'CreateBindGroupLayout', handle: h(20 + i), entries: [
-            { binding: 0, visibility: { name: 'Compute' }, kind: { name: 'StorageTextureWrite' + name } },
-          ] },
-          { name: 'CreateBindGroup', handle: h(20 + i), layout: h(20 + i), entries: [
-            { binding: 0, resource: { name: 'Texture', view: h(20 + i) } },
-          ] },
         ]);
-        device.submit_bytes(4n, encodeFrame({ commands, bytes: new Uint8Array() }));
+        commands.push(
+          { name: 'CreateShaderModule', handle: h(20), source: { offset: 0, length: source.length }, requires: 0 },
+          { name: 'CreateBindGroupLayout', handle: h(20), entries: formats.map((name, binding) => ({
+            binding, visibility: { name: 'Compute' }, kind: { name: 'StorageTextureWrite' + name },
+          })) },
+          { name: 'CreateBindGroup', handle: h(20), layout: h(20), entries: formats.map((_, binding) => ({
+            binding, resource: { name: 'Texture', view: h(20 + binding) },
+          })) },
+          { name: 'CreatePipelineLayout', handle: h(20), groups: [h(20)] },
+          { name: 'CreateComputePipeline', handle: h(20), desc: { layout: h(20), shader: h(20), entry: { offset: source.length, length: entry.length } } },
+          { name: 'BeginComputePass', desc: { reads: [], writes: [h(20), h(21)], pass: 5 } },
+          { name: 'SetComputePipeline', handle: h(20) },
+          { name: 'SetComputeBindGroup', index: 0, handle: h(20) },
+          { name: 'DispatchWorkgroups', x: 1, y: 1, z: 1 },
+          { name: 'EndComputePass' },
+          { name: 'ReadTexture', texture: h(20), into: 20n },
+          { name: 'ReadTexture', texture: h(21), into: 21n },
+        );
+        device.submit_bytes(4n, encodeFrame({ commands, bytes: new Uint8Array([...source, ...entry]) }));
         const result = await drain(device);
         check(result.some(r => r.body.name === 'Committed'), () => show(result));
+        const pixels = id => result.find(r => r.body.name === 'Readback' && r.body.id === id)?.body.bytes;
+        check(pixels(20n)?.join() === '255', () => show(result));
+        check(pixels(21n)?.join() === '0,56,0,188', () => show(result));
       }
 
       if (raw.features.has('texture-compression-bc')) {
