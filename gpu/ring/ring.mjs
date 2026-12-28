@@ -8,6 +8,10 @@ export function webGpuDeviceDescriptor(adapter,optionalFeatures=[]) {
   return requiredFeatures.length?{requiredFeatures}:undefined;
 }
 const extendedStorage=raw=>computeCommands&&!!raw.features?.has('texture-formats-tier1');
+const tier1StorageFormat=name=>name==='R8Unorm'||name==='Rg16Float';
+const storageWriteSupported=(raw,name)=>computeCommands&&(
+  ['Rgba8Unorm','Rgba16Float','R32Float','R32Uint'].includes(name)||
+  (tier1StorageFormat(name)&&extendedStorage(raw)));
 const capabilitiesOf=raw=>{
   const f=raw?.features;let bits=0;
   if(f?.has){for(const [k,v] of FEATURES)if(f.has(k))bits|=v;if(gpuTimestamps&&f.has('timestamp-query'))bits|=256;}
@@ -402,8 +406,7 @@ export class RingDevice {
   capabilities(){this.#live();return this.#caps;}
   supportsStorageWrite(name){
     this.#live();
-    return computeCommands&&(['Rgba8Unorm','Rgba16Float','R32Float','R32Uint'].includes(name)||
-      (['R8Unorm','Rg16Float'].includes(name)&&extendedStorage(this.#raw)));
+    return storageWriteSupported(this.#raw,name);
   }
   adapter(){this.#live();const a=this.#raw.adapterInfo;return Object.fromEntries(['vendor','architecture','device','description','isFallbackAdapter'].map(k=>[k,a[k]]));}
   lost(){this.#live();return this.#loss;}
@@ -558,10 +561,9 @@ export class RingDevice {
       if(c.bytes)this.#arena(frame,c.bytes);
       if(c.name==='CreateShaderModule')this.#arena(frame,c.source);
       if(c.name==='CopyBlocks'||c.name==='CopyBlockRegion')blockCopy(c,desc('Buffer',c.source),desc('Texture',c.target));
-      if(computeCommands&&(
-        (c.name==='CreateBindGroupLayout'&&c.entries.some(e=>e.kind.name==='StorageTextureWriteRg16Float'||e.kind.name==='StorageTextureWriteR8Unorm'))||
-        ((c.name==='CreateTexture'||mipCommands&&c.name==='CreateMipTexture')&&c.desc.usage&32&&['Rg16Float','R8Unorm'].includes(c.desc.format.name))
-      )&&!extendedStorage(this.#raw))fail('storage format requires texture-formats-tier1','choose a supported storage format');
+      if(computeCommands&&c.name==='CreateBindGroupLayout'&&!extendedStorage(this.#raw)&&
+        c.entries.some(e=>e.kind.name==='StorageTextureWriteRg16Float'||e.kind.name==='StorageTextureWriteR8Unorm'))
+        fail('storage format requires texture-formats-tier1','choose a supported storage format');
       if(c.name==='CreateRenderPipeline'){this.#arena(frame,c.desc.vertex_entry);if(c.desc.fragment_entry)this.#arena(frame,c.desc.fragment_entry);}
       if(c.name==='CreateAnisotropicSampler'){
         const d=c.desc;
@@ -579,6 +581,8 @@ export class RingDevice {
         const block=blockSize(d.format.name);
         if(block>1&&(!(this.#caps&(d.format.name.startsWith('Bc')?64:32))||d.size.width%block||d.size.height%block||d.samples.tag!==1||d.usage&56))
           fail('compressed texture descriptor','enable compression and use block-aligned single-sample dimensions');
+        if(d.usage&32&&!storageWriteSupported(this.#raw,d.format.name))
+          fail(tier1StorageFormat(d.format.name)?'storage format requires texture-formats-tier1':'unsupported storage format','choose a supported storage format');
         if(volume&&(!d.layers||d.samples.tag!==1||d.usage&24||block>1||d.format.name==='Depth32Float'))fail('invalid volume texture');
         if(mipCommands) {
           d.mips=c.levels??1;
