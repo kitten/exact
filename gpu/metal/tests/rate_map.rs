@@ -19,6 +19,14 @@ fn rasterization_rate_map_pass() {
     }
     let physical = map.unwrap();
     assert!(physical.width > 0 && physical.width < size.width);
+    assert_eq!(device.share_rasterization_rate_map(7, 8).unwrap(), physical);
+    device.lose_device();
+    device.recover_device().unwrap();
+    device.poll();
+    device.clear_rasterization_rate_map(7);
+    assert!(device.share_rasterization_rate_map(7, 8).is_err());
+    assert_eq!(device.share_rasterization_rate_map(8, 7).unwrap(), physical);
+    device.clear_rasterization_rate_map(8);
     let texture = Handle::new(0, device.generation());
     let view = Handle::new(0, device.generation());
     let frame = Frame {
