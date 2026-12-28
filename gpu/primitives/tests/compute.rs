@@ -8,7 +8,34 @@ fn limits_and_aliases() {
     let plan = Plan::new(Records::words(128 * 128 + 1), Operation::Exclusive, 0).unwrap();
     assert_eq!(plan.dispatches(), 6);
     assert_eq!(plan.scratch_bytes(), 4 * (16385 + 129 + 2 + 1));
-    assert!(Plan::new(Records::words(65535 * 128 + 1), Operation::Inclusive, 0).is_err());
+    assert!(Plan::new(Records::words(u32::MAX), Operation::Inclusive, 0).is_err());
+    assert!(Plan::new(Records::words(1 << 31), Operation::RadixSort { bits: 4 }, 0).is_err());
+    for (count, expected) in [
+        (65535 * 128, (65535, 1)),
+        (65535 * 128 + 1, (32768, 2)),
+        (65536 * 128 + 1, (32769, 2)),
+    ] {
+        let plan = Plan::new(Records::words(count), Operation::Inclusive, 0).unwrap();
+        let mut frame = Frame {
+            commands: vec![],
+            bytes: vec![],
+        };
+        let prepared = plan
+            .prepare(
+                &mut frame,
+                Handle::new(0, 1),
+                2,
+                Handle::new(0, 1),
+                Handle::new(1, 1),
+            )
+            .unwrap();
+        prepared.dispatch(&mut frame);
+        let grid = frame.commands.iter().find_map(|c| match c {
+            Command::DispatchWorkgroups(x, y, 1) => Some((*x, *y)),
+            _ => None,
+        });
+        assert_eq!(grid, Some(expected));
+    }
     assert!(Plan::new(Records::words(2), Operation::Compact { count_word: 1 }, 0).is_err());
     assert!(Plan::new(Records::words(1), Operation::RadixSort { bits: 33 }, 0).is_err());
     let mut frame = Frame {
@@ -254,6 +281,30 @@ mod native {
             cases.push((plan, input, pairs.into_iter().flatten().collect()));
         }
         check(cases, Capabilities(0));
+    }
+
+    #[test]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        ignore = "requires Vulkan and SPIRV-Tools 2025.1"
+    )]
+    fn reduction_across_rows_with_one_padded_group() {
+        let count = 65_536 * 128 + 1;
+        let granted = Capabilities::default();
+        let plan = Plan::new(
+            Records::words(count),
+            Operation::Reduce {
+                reduction: Reduction::Sum,
+                granted,
+            },
+            0,
+        )
+        .unwrap();
+        let mut input = vec![0; count as usize];
+        input[0] = 1;
+        input[32769 * 128] = 3;
+        *input.last_mut().unwrap() = 7;
+        check(vec![(plan, input, vec![11])], granted);
     }
 
     #[test]

@@ -125,10 +125,8 @@ impl Plan {
             field,
             count,
         } = records;
-        if field >= stride || count > 65535 * LANES {
-            return Err(
-                "select a field inside each record and at most 65535 groups of 128 records",
-            );
+        if field >= stride {
+            return Err("select a field inside each record");
         }
         let words = count
             .checked_mul(stride)
@@ -170,13 +168,14 @@ impl Plan {
         // Each level writes one total per block into the following level.
         // Only scans need space for the first level's per-record ranks.
         let mut levels = Vec::new();
-        let mut base = 0;
+        let mut base = 0u32;
         let mut length = count;
         loop {
             let parent = if levels.is_empty() && kernel != Kernel::Scan {
                 0
             } else {
-                base + length.max(1)
+                base.checked_add(length.max(1))
+                    .ok_or("scan hierarchy overflows u32")?
             };
             levels.push(Level {
                 length,
@@ -219,7 +218,10 @@ impl Plan {
         };
         let scratch_words = if kernel == Kernel::Scan {
             let (passes, indices) = match op {
-                Operation::RadixSort { bits } => (bits, 2 * count),
+                Operation::RadixSort { bits } => (
+                    bits,
+                    count.checked_mul(2).ok_or("radix indices overflow u32")?,
+                ),
                 _ => (1, 0),
             };
             for bit in 0..passes {
@@ -237,7 +239,10 @@ impl Plan {
                 }
                 push(mode, argument + bit, 2, levels[0]);
             }
-            total + 1 + indices
+            total
+                .checked_add(1)
+                .and_then(|n| n.checked_add(indices))
+                .ok_or("scratch span overflows u32")?
         } else {
             for (i, &level) in levels.iter().enumerate() {
                 push(operation, 0, u32::from(i != 0), level);
