@@ -8,16 +8,12 @@ fn contribution(i: u32) -> u32 {
     return value;
 }
 
-fn scatter(i: u32) {
-    var rank = scratch[i];
-    // In a single block the parent slot holds the total, not an offset.
-    if p.length > 128u { rank += scratch[p.parent + i / 128u]; }
+fn scatter(i: u32, rank: u32, selected: bool, total: u32) {
     if p.operation >= 3u {
-        radix_scatter(i, rank);
+        radix_scatter(i, rank, selected, total);
     } else if p.operation == 2u {
-        if field(i) != 0u { copy_record(i, rank); }
+        if selected { copy_record(i, rank); }
     } else {
-        if p.operation == 1u { rank += field(i); }
         dst[p.output + i] = rank;
     }
 }
@@ -36,7 +32,14 @@ fn run(@builtin(workgroup_id) id: vec3u, @builtin(num_workgroups) grid: vec3u,
     }
     if p.stage == 2u {
         if i == 0u && p.operation == 2u { dst[p.argument] = scratch[p.total]; }
-        if i < p.count { scatter(i); }
+        if i < p.count {
+            let local = scratch[i];
+            let rank = select(local, local >> 1u, p.operation >= 2u);
+            let offset = scratch[p.parent + group];
+            var total = 0u;
+            if p.operation >= 3u { total = scratch[p.total]; }
+            scatter(i, rank + offset, (local & 1u) != 0u, total);
+        }
         return;
     }
 
@@ -53,6 +56,20 @@ fn run(@builtin(workgroup_id) id: vec3u, @builtin(num_workgroups) grid: vec3u,
         if lane >= step { sum += sums[bank + lane - step]; }
         bank ^= 128u;
     }
-    if i < p.length { scratch[p.base + i] = sum - value; }
+    var rank = sum - value;
+    if p.base == 0u {
+        if p.operation == 1u { rank = sum; }
+        if p.count <= 128u {
+            // The last barrier published the two half-block sums in bank zero.
+            let total = sums[63] + sums[127];
+            if i == 0u && p.operation == 2u { dst[p.argument] = total; }
+            if i < p.count { scatter(i, rank, value != 0u, total); }
+            return;
+        }
+        // A local predicate rank fits in seven bits. Carry its flag through
+        // scatter so compaction and radix partition never gather the key twice.
+        if p.operation >= 2u { rank = (rank << 1u) | value; }
+    }
+    if i < p.length { scratch[p.base + i] = rank; }
     if lane == 127u { scratch[p.parent + i / 128u] = sum; }
 }

@@ -5,7 +5,13 @@ use exact_gpu_primitives::*;
 
 #[test]
 fn scatter_applies_the_last_block_offset() {
-    for (count, dispatches) in [(128, 2), (129, 3), (128 * 128, 3), (128 * 128 + 1, 5)] {
+    for (count, dispatches) in [
+        (0, 1),
+        (128, 1),
+        (129, 3),
+        (128 * 128, 3),
+        (128 * 128 + 1, 5),
+    ] {
         let records = Records::words(count);
         for op in [
             Operation::Exclusive,
@@ -372,7 +378,7 @@ fn run(@builtin(local_invocation_index) i: u32) {
                 result,
             ));
         }
-        for count in [0, 257] {
+        for count in [0, 1, 127, 128, 257] {
             let records = Records {
                 start: 1,
                 stride: 2,
@@ -405,12 +411,12 @@ fn run(@builtin(local_invocation_index) i: u32) {
     )]
     fn stable_radix_partitions() {
         let mut cases = vec![];
-        for bits in [1, 5, 32] {
+        for (bits, count) in [(1, 389), (5, 389), (32, 389), (5, 77), (32, 128)] {
             let records = Records {
                 start: 0,
                 stride: 2,
                 field: 1,
-                count: 389,
+                count,
             };
             let mut pairs: Vec<_> = (0..records.count)
                 .map(|i| [i, (i % 19).wrapping_mul(0x9e3779b9)])

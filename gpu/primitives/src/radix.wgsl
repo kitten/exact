@@ -19,10 +19,10 @@ fn copy_record(index: u32, rank: u32) {
     }
 }
 
-fn radix_scatter(i: u32, zeros_before: u32) {
+fn radix_scatter(i: u32, zeros_before: u32, zero: bool, total: u32) {
     let index = record_index(i);
     let ones_before = i - zeros_before;
-    let rank = select(scratch[p.total] + ones_before, zeros_before, zero_bit(index));
+    let rank = select(total + ones_before, zeros_before, zero);
     if p.operation == 4u {
         copy_record(index, rank);
     } else {
