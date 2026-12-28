@@ -101,6 +101,15 @@ impl MetalDevice {
         handle: Handle<Texture>,
         tiles: &[AtlasTile],
     ) -> Result<(), String> {
+        self.update_atlas_tiles(handle, AtlasUpdate::Replace(tiles))
+    }
+
+    /// Update residency synchronously. New tiles start at zero.
+    pub fn update_atlas_tiles(
+        &mut self,
+        handle: Handle<Texture>,
+        update: AtlasUpdate<'_>,
+    ) -> Result<(), String> {
         if self.lost || handle.generation != self.generation() {
             return Err("atlas generation is no longer live".into());
         }
@@ -115,10 +124,9 @@ impl MetalDevice {
             .as_mut()
             .map(|r| &mut r.residency)
             .ok_or("texture is not a sparse atlas")?;
-        let next = current.with_tiles(tiles)?;
-        if *current == next {
+        let Some(next) = current.plan(update)? else {
             return Ok(());
-        }
+        };
         let mut submitted = false;
         let result = ffi::native("update atlas", || -> Result<(), String> {
             let cmd = self

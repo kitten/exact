@@ -75,43 +75,63 @@ impl Context {
             memory: Rc::new(memory),
             shareable: None,
             reused: false,
-            pages: Some(Box::new(RefCell::new(pages))),
+            pages: Some(Box::new(SparseDepth {
+                pages: RefCell::new(pages),
+                unmapped: self.binary()?,
+                bound: self.fence()?,
+            })),
         }))
     }
 
-    pub(crate) fn bind_depth_pages(&self, image: &Image, old: &Pages, next: &Pages) -> Result<()> {
+    pub(crate) fn bind_depth_pages(
+        &self,
+        image: &Image,
+        old: &Pages,
+        next: &Pages,
+        prior: Option<u64>,
+    ) -> Result<()> {
+        let sync = image.pages.as_ref().unwrap();
         let allocation = image.memory.allocation.as_ref().unwrap();
-        let until = std::time::Instant::now() + crate::present::BOUND;
-        self.idle_until(until)?;
-        // Finish removals before reusing their slots. Sparse binding has no implicit
-        // ordering against other queue submissions, including other sparse binds.
-        for (from, to, map) in [(old, next, false), (next, old, true)] {
-            let mut binds = from.binds_except(to);
-            if binds.is_empty() {
-                continue;
-            }
-            // SAFETY: The image owns the aligned allocation. Each mapped block has
-            // a distinct slot within budget and the queue is idle on entry.
-            unsafe {
-                if map {
-                    for bind in &mut binds {
-                        bind.memory = allocation.memory();
-                        bind.memory_offset += allocation.offset();
-                    }
-                } else {
-                    for bind in &mut binds {
-                        bind.memory_offset = 0;
-                    }
-                }
-                let images = [vk::SparseImageMemoryBindInfo::default()
-                    .image(image.raw())
-                    .binds(&binds)];
-                let info = vk::BindSparseInfo::default().image_binds(&images);
-                self.raw
-                    .queue_bind_sparse(self.queue, &[info], vk::Fence::null())?;
-            }
-            self.idle_until(until)?;
+        let mut remove = old.binds_except(next);
+        let mut add = next.binds_except(old);
+        for bind in &mut remove {
+            bind.memory_offset = 0;
         }
-        Ok(())
+        for bind in &mut add {
+            // SAFETY: Each slot lies inside the allocation owned by the sparse image.
+            bind.memory = unsafe { allocation.memory() };
+            bind.memory_offset += allocation.offset();
+        }
+
+        // Sparse binds have no implicit ordering against draws or one another.
+        // Wait for the last submission and order slot reuse on the GPU.
+        if let Some(serial) = prior {
+            self.wait(serial)?;
+        }
+        let binds = |slice| {
+            vk::SparseImageMemoryBindInfo::default()
+                .image(image.raw())
+                .binds(slice)
+        };
+        let removals = [binds(&remove)];
+        let additions = [binds(&add)];
+        let mut unmap = vk::BindSparseInfo::default().image_binds(&removals);
+        let mut map = vk::BindSparseInfo::default().image_binds(&additions);
+        let semaphore = [sync.unmapped.raw];
+        if !remove.is_empty() && !add.is_empty() {
+            unmap = unmap.signal_semaphores(&semaphore);
+            map = map.wait_semaphores(&semaphore);
+        }
+        let batches = [unmap, map];
+        let active = &batches[usize::from(remove.is_empty())..2 - usize::from(add.is_empty())];
+        let fence = sync.bound.raw;
+        // SAFETY: Each successful update retires both batches before returning.
+        // On failure the device is lost and retains the image and its sync objects.
+        unsafe {
+            self.raw.reset_fences(&[fence])?;
+            self.raw.queue_bind_sparse(self.queue, active, fence)?;
+            self.raw
+                .wait_for_fences(&[fence], true, crate::present::BOUND.as_nanos() as u64)
+        }
     }
 }

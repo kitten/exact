@@ -80,8 +80,7 @@ impl Pages {
             .collect()
     }
 
-    pub fn replace(&self, tiles: &[AtlasTile]) -> Result<Self, String> {
-        let state = self.state.with_tiles(tiles)?;
+    pub fn replace(&self, state: AtlasResidency) -> Self {
         let mut slots = self.slots.clone();
         slots.retain(|tile, _| state.resident().contains(tile));
         let used: BTreeSet<_> = slots.values().copied().collect();
@@ -89,10 +88,10 @@ impl Pages {
         for (&tile, slot) in state.resident().difference(self.state.resident()).zip(free) {
             slots.insert(tile, slot);
         }
-        Ok(Self {
+        Self {
             state,
             slots,
             stride: self.stride,
-        })
+        }
     }
 }

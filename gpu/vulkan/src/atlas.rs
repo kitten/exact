@@ -34,7 +34,7 @@ impl<M: Mode> GraphicsQueue<M> {
             .allocated()
             .pages
             .as_ref()
-            .map(|p| p.borrow().state.tile_size());
+            .map(|p| p.pages.borrow().state.tile_size());
         let mut staged = Objects::default();
         staged.insert(
             (Kind::Texture as u32, handle.index),
@@ -51,6 +51,15 @@ impl<M: Mode> GraphicsQueue<M> {
         handle: Handle<Texture>,
         tiles: &[AtlasTile],
     ) -> Result<(), String> {
+        self.update_atlas_tiles(handle, AtlasUpdate::Replace(tiles))
+    }
+
+    /// Update residency synchronously. New tiles start at zero.
+    pub fn update_atlas_tiles(
+        &mut self,
+        handle: Handle<Texture>,
+        update: AtlasUpdate<'_>,
+    ) -> Result<(), String> {
         self.heed();
         self.surface_live()?;
         if handle.generation != self.generation() {
@@ -64,16 +73,16 @@ impl<M: Mode> GraphicsQueue<M> {
         let TextureImage::Allocated(image) = &texture.raw else {
             return Err("texture is not a sparse atlas".into());
         };
-        let pages = image
+        let sparse = image
             .pages
             .as_ref()
             .ok_or("texture is not a sparse atlas")?;
-        let mut old = pages.borrow_mut();
-        let next = old.replace(tiles)?;
-        if next.state == old.state {
+        let mut old = sparse.pages.borrow_mut();
+        let Some(state) = old.state.plan(update)? else {
             return Ok(());
-        }
+        };
 
+        let next = old.replace(state);
         // Internal zero uploads use the same depth aspect, layout tracking and
         // transfer belt as image copies. Public depth uploads remain invalid.
         let mut clear = Frame {
@@ -99,7 +108,7 @@ impl<M: Mode> GraphicsQueue<M> {
         }
         let result = self
             .cx
-            .bind_depth_pages(image, &old, &next)
+            .bind_depth_pages(image, &old, &next, self.flight.back().map(|f| f.serial))
             .map_err(|e| self.stopped(0, e.into()).reason)
             .and_then(|()| self.atlas_work(&clear, Objects::default()));
         if let Err(reason) = result {
