@@ -52,7 +52,9 @@ mod profile;
 mod ranges;
 mod rate;
 mod visibility;
-pub use visibility::VisibilityReduction;
+pub use visibility::{AtomicCapabilities, VisibilityReduction};
+mod storage;
+pub use storage::StorageLimits;
 mod atlas;
 mod render;
 mod resources;
@@ -441,12 +443,13 @@ impl<M: Mode> GraphicsQueue<M> {
                 key,
                 Rc::new(Shader {
                     constants: constants.clone(),
-                    mesh_modules: if let Some(program) = self.cx.mesh_program()
+                    mesh_modules: if let Some(program) =
+                        self.cx.mesh_selection().and_then(|s| s.draw(key))
                         && artifact
                             .reflection
                             .entries
                             .iter()
-                            .any(|e| e.name == program.vertex)
+                            .any(|e| e.stage == Stages::Vertex && e.name == program.vertex)
                     {
                         Some((program.vertex, self.cx.mesh_modules()?))
                     } else {
@@ -469,6 +472,23 @@ impl<M: Mode> GraphicsQueue<M> {
         self.launch.registered(&self.cx, entries, self.cache.loaded);
         self.shaders.extend(staged);
         Ok(())
+    }
+
+    /// Plan storage bindings before recording a frame. Recheck after recovery.
+    pub fn storage_limits(&self) -> crate::StorageLimits {
+        crate::StorageLimits::new(&self.cx.properties.limits, self.cx.max_buffer_size)
+    }
+
+    /// Select compatible compute kernels before shader registration.
+    pub fn atomic_capabilities(&self) -> crate::AtomicCapabilities {
+        self.cx.visibility.into()
+    }
+
+    /// Sparse Depth32Float tile geometry, in pixels, before allocating an image.
+    /// The extent, page budget, opaque mip tail or metadata can still require
+    /// dense storage. The result of create_depth_atlas is authoritative.
+    pub fn depth_atlas_tile_size(&self) -> Option<exact_gpu_device::Size> {
+        self.cx.sparse_depth
     }
 
     /// Recheck after device recovery before choosing the visibility shader.

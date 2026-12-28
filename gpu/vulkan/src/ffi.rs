@@ -80,7 +80,7 @@ pub(super) type Diagnostics = Mutex<Vec<String>>;
 
 struct Instance {
     rate_entry: Option<&'static str>,
-    program: Option<&'static crate::MeshProgram>,
+    program: Option<crate::mesh::MeshSelection>,
     #[cfg(feature = "runtime-creation")]
     external: bool,
     api: u32,
@@ -371,7 +371,7 @@ pub(super) struct Context {
     rate_2x2: bool,
     pub visibility: crate::VisibilityReduction,
     pub sampled_indexing: bool,
-    sparse_depth: bool,
+    pub sparse_depth: Option<exact_gpu_device::Size>,
     pub extended_storage: bool,
     pub properties: vk::PhysicalDeviceProperties,
     pub max_buffer_size: u64,

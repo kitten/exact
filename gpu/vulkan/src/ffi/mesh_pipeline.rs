@@ -2,7 +2,8 @@
 //! table is the single source of truth for both binning and drawing.
 use super::*;
 
-use crate::MeshProgram;
+use crate::{MeshProgram, mesh::MeshSelection};
+use exact_gpu_device::ShaderKey;
 
 impl VulkanAdapter {
     /// Select a native pipeline before opening a presentation or readback device.
@@ -14,12 +15,39 @@ impl VulkanAdapter {
     /// share its layout and workgroup size. All submitted grids, resource
     /// accesses, interfaces and declared requirements must satisfy the shaders.
     pub unsafe fn with_mesh_program(
-        mut self,
+        self,
         program: &'static MeshProgram,
     ) -> std::result::Result<Self, String> {
+        self.select_mesh(MeshSelection {
+            program,
+            keys: None,
+        })
+    }
+
+    /// Replace only the named vertex entry in `draw_key` and, if present,
+    /// the grid producer in `compute_key`. Pass the same key for a shared module.
+    /// Descriptor layouts are created before pipeline selection and must still
+    /// uniquely identify the storage group.
+    ///
+    /// # Safety
+    /// The contract of [Self::with_mesh_program] applies, except that the entry
+    /// names need only be unique within their respective shader modules.
+    pub unsafe fn with_mesh_program_for_shader(
+        self,
+        draw_key: ShaderKey,
+        compute_key: ShaderKey,
+        program: &'static MeshProgram,
+    ) -> std::result::Result<Self, String> {
+        self.select_mesh(MeshSelection {
+            program,
+            keys: Some((draw_key, compute_key)),
+        })
+    }
+
+    fn select_mesh(mut self, selection: MeshSelection) -> std::result::Result<Self, String> {
         Rc::get_mut(&mut self.instance)
             .ok_or("mesh selection requires an unshared adapter")?
-            .program = Some(program);
+            .program = Some(selection);
         Ok(self)
     }
 }
@@ -50,13 +78,17 @@ impl crate::VulkanDevice {
 }
 
 impl Context {
-    pub(crate) fn mesh_program(&self) -> Option<&'static MeshProgram> {
+    pub(crate) fn mesh_selection(&self) -> Option<MeshSelection> {
         self.mesh_api.as_ref().and(self.instance.program)
+    }
+
+    pub(crate) fn mesh_program(&self) -> Option<&'static MeshProgram> {
+        self.mesh_selection().map(|s| s.program)
     }
 }
 
 pub(super) fn supported(instance: &Instance, a: &Adapter) -> bool {
-    let Some(program) = instance.program else {
+    let Some(MeshSelection { program, .. }) = instance.program else {
         return false;
     };
     if a.profile.api_version < vk::API_VERSION_1_2 {
