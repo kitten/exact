@@ -61,6 +61,19 @@ pub struct WgpuShaderSource {
     pub reflection: ShaderReflection,
 }
 
+const EXTENDED_STORAGE_FORMATS: [Format; 2] = [Format::R8Unorm, Format::Rg16Float];
+
+fn check_storage_recovery(previous: [bool; 2], next: [bool; 2]) -> Result<(), String> {
+    for (i, format) in EXTENDED_STORAGE_FORMATS.iter().enumerate() {
+        if previous[i] && !next[i] {
+            return Err(format!(
+                "recovered device lacks {format:?} storage writes; fix: retry recovery or open a new session"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Executes validated frames; poll uses PollType::Poll and never waits for GPU completion.
 /// Requests fail if any requested capability is unavailable. Recovery is explicit.
 /// On wasm32, poll drives creation scopes and queued submissions on later browser turns.
@@ -182,7 +195,7 @@ impl WgpuDevice {
         #[cfg(not(target_arch = "wasm32"))]
         let (features, extended_storage) = {
             let extra = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
-            let supported = [Format::R8Unorm, Format::Rg16Float].map(|format| {
+            let supported = EXTENDED_STORAGE_FORMATS.map(|format| {
                 if !adapter.features().contains(extra) {
                     return false;
                 }
@@ -514,6 +527,7 @@ impl WgpuDevice {
             native_comparison,
         )
         .await?;
+        check_storage_recovery(self.extended_storage, next.extended_storage)?;
         #[cfg(debug_assertions)]
         if std::mem::take(&mut self.fail_recovery) {
             return Err("forced recovery failure; fix: retry recovery on this session".into());

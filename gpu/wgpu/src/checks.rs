@@ -201,6 +201,19 @@ fn generation_acceptance(reuse: bool) -> bool {
         .any(|r| matches!(&r.body,ReplyBody::Refused(e) if e.reason.contains("stale generation")))
 }
 #[test]
+fn recovery_preserves_each_storage_format_grant() {
+    for (index, name) in ["R8Unorm", "Rg16Float"].into_iter().enumerate() {
+        let mut partial = [true; 2];
+        partial[index] = false;
+        let error = check_storage_recovery([true; 2], partial).unwrap_err();
+        assert!(error.contains(name), "{error}");
+        check_storage_recovery(partial, partial).unwrap();
+        check_storage_recovery(partial, [true; 2]).unwrap();
+    }
+    check_storage_recovery([false; 2], [false; 2]).unwrap();
+}
+
+#[test]
 fn old_handles_are_refused_after_recovery() {
     assert!(generation_acceptance(false));
 }
