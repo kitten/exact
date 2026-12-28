@@ -53,3 +53,21 @@ Plans distribute groups of 128 records across rows of up to 65,535 groups.
 The record span, output and scratch offsets must each fit in 32-bit words.
 Check device buffer limits as well. Each plan allocates `scratch_bytes()`
 for intermediate values and 256 bytes of parameters per dispatch.
+
+## Portable texture tables
+
+Use `TextureTable::new(0, [3, 7, 4, 8, 2])?` for five ordinary sampled
+2D array bindings in group zero. The order defines the texture index.
+Include `table.wgsl()` in the shader at bake time. Use
+`table.layout(Stages::Compute)` and `table.bindings(views)` when recording.
+Each binding counts toward the stage's sampled texture limit.
+
+The group and first binding determine the two helper names. In this example,
+`exact_load_0_3(index, xy, layer, mip)` loads a texel, and
+`exact_sample_0_3(index, sampler_handle, uv, layer, mip)` samples with an
+explicit floating-point level. Either returns zero for an invalid table index.
+Different lanes can select different views without descriptor indexing.
+
+Metal and Vulkan can also use the existing four-view `TextureHeap` with a
+matching native shader when `supports_texture_heap()` is true. Select the
+shader and binding layout together.

@@ -275,3 +275,6 @@ impl Plan {
         self.kernel
     }
 }
+
+mod table;
+pub use table::TextureTable;

@@ -486,6 +486,11 @@ impl MetalDevice {
         }
         self.table.detach(surface);
     }
+    /// Whether four sampled array views can share a native argument buffer.
+    pub fn supports_texture_heap(&self) -> bool {
+        self.raw.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier2
+    }
+
     /// Nominate compute entries for overlap. The planner checks all pipelines
     /// in a pass and joins before the first conflicting use. None selects one queue.
     pub fn set_async_compute(&mut self, select: Option<fn(&str) -> bool>) {
@@ -872,7 +877,7 @@ impl MetalDevice {
                     if entries
                         .iter()
                         .any(|e| matches!(e.resource, BindingResource::TextureHeap(_)))
-                        && self.raw.argumentBuffersSupport() != MTLArgumentBuffersTier::Tier2
+                        && !self.supports_texture_heap()
                     {
                         return Err(refuse(
                             i,
