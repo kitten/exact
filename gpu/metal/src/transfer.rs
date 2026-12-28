@@ -490,8 +490,8 @@ impl Transfers {
                         .and_then(|sub| sub.attach_pass(pass.pass));
                     let following = &iter.as_slice()[end + 1..];
                     let auxiliary = device.auxiliary_queue.as_ref().and_then(|queue| {
-                        let select = device.async_compute?;
-                        if !planner::eligible(commands, &r, select) {
+                        let select = device.async_compute.as_ref()?;
+                        if !planner::eligible(pass.pass, commands, &r, select) {
                             return None;
                         }
                         let overlap = planner::overlap(c, commands, following, &r);
@@ -520,7 +520,12 @@ impl Transfers {
                         iter.nth(end);
                     } else {
                         let end = if !timed && discarded.is_empty() && pending.is_empty() {
-                            planner::batch_end(iter.as_slice(), end, &r, device.async_compute)
+                            planner::batch_end(
+                                iter.as_slice(),
+                                end,
+                                &r,
+                                device.async_compute.as_ref(),
+                            )
                         } else {
                             end
                         };

@@ -13,6 +13,19 @@ impl MetalDevice {
         self.create_atlas_texture(handle, atlas_texture(size), budget)
     }
 
+    /// Sparse Depth32Float tile dimensions in texels, without allocating an atlas.
+    /// Allocation can still fall back to dense storage for a particular size or budget.
+    pub fn depth_atlas_tile_size(&self) -> Option<Size> {
+        if self.lost {
+            return None;
+        }
+        ffi::native("query depth atlas tile size", || {
+            ffi::atlas_tile_size(&self.raw, Format::Depth32Float, self.zeros.length())
+        })
+        .ok()
+        .flatten()
+    }
+
     /// Like create_atlas, for a sampled Depth32Float render attachment.
     pub fn create_depth_atlas(
         &mut self,

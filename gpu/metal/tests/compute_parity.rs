@@ -837,18 +837,17 @@ fn independent_passes_share_a_side_submission_and_join_before_reuse() {
         MetalMathMode::DefaultFast,
     )
     .unwrap();
-    for enabled in [false, true] {
+    for (passes, expected_passes) in [(&[][..], 0), (&[78], 1), (&[77, 78, 79, 80], 3)] {
+        let enabled = expected_passes > 0;
         let mut metal = MetalDevice::new(Capabilities::default()).unwrap();
-        if enabled {
-            metal.set_async_compute(Some(|_| true));
-        }
+        metal.set_async_compute_passes(passes);
         metal.register_shaders(rec.metal_variants.clone()).unwrap();
         metal.measure_gpu_elapsed(true);
         let replies = replay_all(&mut metal, &rec.frames);
         let stats = metal.submission_metrics(SubmissionId(1)).unwrap();
         assert!(stats.gpu_elapsed_ns > 0);
         assert_eq!(stats.command_buffers, 1 + u32::from(enabled));
-        assert_eq!(stats.auxiliary_passes, if enabled { 3 } else { 0 });
+        assert_eq!(stats.auxiliary_passes, expected_passes);
         assert!(metal.submission_metrics(SubmissionId(2)).is_none());
         #[cfg(debug_assertions)]
         if !enabled {
