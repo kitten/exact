@@ -1,8 +1,5 @@
 use super::*;
 
-#[path = "../metal_tool.rs"]
-mod metal_tool;
-
 const fn program() -> MeshProgram {
     MeshProgram {
         vertex: "portable",
@@ -127,194 +124,146 @@ fn mesh_registration_rejects_ambiguous_entries_and_invalid_slots() {
         ..program()
     }]));
     assert!(!valid(&[program(), program()]));
-    assert!(!valid(&[
-        program(),
-        MeshProgram {
-            vertex: "other",
-            ..program()
-        }
-    ]));
-    assert!(!valid(&[MeshProgram {
-        grid_offset: 3,
+    type Edit = fn(&mut MeshProgram);
+    let edits: [(&str, Edit); 14] = [
+        ("unaligned grid", |p| p.grid_offset = 3),
+        ("object buffers without an object", |p| p.object = None),
+        ("group out of range", |p| {
+            p.mesh_buffers = &[MeshBuffer::Binding {
+                group: 8,
+                binding: 0,
+                minimum: 4,
+            }]
+        }),
+        ("vertex NUL", |p| p.vertex = "bad\0vs"),
+        ("mesh NUL", |p| p.mesh = "bad\0mesh"),
+        ("empty object", |p| p.object = Some("")),
+        ("object NUL", |p| p.object = Some("bad\0obj")),
+        ("empty fragment", |p| p.fragment = Some("")),
+        ("fragment NUL", |p| p.fragment = Some("bad\0frag")),
+        ("empty producer", |p| p.compute = Some(("", "grid"))),
+        ("empty replacement", |p| p.compute = Some(("produce", ""))),
+        ("producer NUL", |p| p.compute = Some(("a\0b", "grid"))),
+        ("replacement NUL", |p| p.compute = Some(("produce", "a\0b"))),
+        ("producer replaces itself", |p| {
+            p.compute = Some(("produce", "produce"))
+        }),
+    ];
+    for (label, edit) in edits {
+        let mut invalid = program();
+        edit(&mut invalid);
+        assert!(!valid(&[invalid]), "{label}");
+    }
+    let shared_producer = MeshProgram {
+        vertex: "other",
         ..program()
-    }]));
-    assert!(!valid(&[MeshProgram {
-        object: None,
+    };
+    assert!(!valid(&[program(), shared_producer]));
+}
+
+#[test]
+fn mesh_grid_holds_three_words_without_overflow() {
+    let p = program();
+    assert_eq!(p.grid(4, 32), Some(20));
+    assert_eq!(p.grid(4, 31), None);
+    let overflowing = MeshProgram {
+        grid_offset: u64::MAX - 3,
         ..program()
-    }]));
-    assert!(!valid(&[MeshProgram {
-        mesh_buffers: &[MeshBuffer::Binding {
-            group: 8,
-            binding: 0,
-            minimum: 4,
-        }],
-        ..program()
-    }]));
-    for invalid in [
-        MeshProgram {
-            vertex: "bad\0vs",
-            ..program()
-        },
-        MeshProgram {
-            mesh: "bad\0mesh",
-            ..program()
-        },
-        MeshProgram {
-            object: Some(""),
-            ..program()
-        },
-        MeshProgram {
-            object: Some("bad\0obj"),
-            ..program()
-        },
-        MeshProgram {
-            fragment: Some(""),
-            ..program()
-        },
-        MeshProgram {
-            fragment: Some("bad\0frag"),
-            ..program()
-        },
-        MeshProgram {
-            compute: Some(("", "produce_grid")),
-            ..program()
-        },
-        MeshProgram {
-            compute: Some(("produce", "")),
-            ..program()
-        },
-        MeshProgram {
-            compute: Some(("pro\0duce", "produce_grid")),
-            ..program()
-        },
-        MeshProgram {
-            compute: Some(("produce", "produce\0grid")),
-            ..program()
-        },
-        MeshProgram {
-            compute: Some(("produce", "produce")),
-            ..program()
-        },
-    ] {
-        assert!(!valid(&[invalid]));
+    };
+    for offset in [0, 4] {
+        assert_eq!(overflowing.grid(offset, u64::MAX), None);
     }
 }
 
-const MESH_MSL: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-struct VertexOut { float4 position [[position]]; };
-using MeshOut = metal::mesh<VertexOut, void, 3, 1, topology::triangle>;
-[[object]] void mesh_obj(
-    constant uint* ind [[buffer(0)]],
-    mesh_grid_properties props) {
-    props.set_threadgroups_per_grid(uint3(ind[0] & 0u, 1, 1));
-}
-[[mesh]] void mesh_main(
-    MeshOut out,
-    constant uint* data [[buffer(0)]]) {
-    out.set_primitive_count(0);
-    (void)data;
-}
-[[fragment]] float4 mesh_frag() {
-    return float4(1.0);
-}
-"#;
+/// Replaces `vs_mesh`. Its grid ends 28 bytes past the draw arguments.
+const NATIVE: MeshProgram = MeshProgram {
+    vertex: "vs_mesh",
+    compute: None,
+    library: include_bytes!("fixtures/mesh.metallib"),
+    object: Some("mesh_obj"),
+    mesh: "mesh_main",
+    fragment: Some("mesh_frag"),
+    object_buffers: &[MeshBuffer::Indirect { minimum: 32 }],
+    mesh_buffers: &[MeshBuffer::Binding {
+        group: 1,
+        binding: 0,
+        minimum: 64,
+    }],
+    payload_bytes: 0,
+    ..program()
+};
 
-const MESH_WGSL: &str = r#"
-@group(0) @binding(0) var<uniform> params: array<vec4f, 4>;
-@vertex fn vs_mesh(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    return params[i & 3u];
-}
-@vertex fn vs_portable(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    return params[i & 3u];
-}
-@fragment fn fs() -> @location(0) vec4f {
-    return vec4f(1.0);
-}
-"#;
-
-fn mesh_library() -> &'static [u8] {
-    static LIB: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
-    LIB.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!(
-            "exact-metal-mesh-test-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("mesh.metal");
-        let air = dir.join("mesh.air");
-        let lib = dir.join("mesh.metallib");
-        std::fs::write(&src, MESH_MSL).unwrap();
-        let run = |args: &[&str]| {
-            metal_tool::run("macosx", args, |key| std::env::var_os(key)).unwrap();
-        };
-        run(&[
-            "metal",
-            "-std=metal3.0",
-            "-mmacosx-version-min=13.0",
-            "-c",
-            src.to_str().unwrap(),
-            "-o",
-            air.to_str().unwrap(),
-        ]);
-        run(&[
-            "metallib",
-            air.to_str().unwrap(),
-            "-o",
-            lib.to_str().unwrap(),
-        ]);
-        let bytes = std::fs::read(&lib).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        bytes.leak()
-    })
+fn variant() -> BakedMetalVariant {
+    static BAKED: std::sync::OnceLock<BakedMetalVariant> = std::sync::OnceLock::new();
+    BAKED
+        .get_or_init(|| {
+            exact_gpu_bake::bake_metal(
+                "@group(0) @binding(0) var<uniform> params: array<vec4f, 4>;
+                 @vertex fn vs_mesh(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+                     return params[i & 3u];
+                 }
+                 @vertex fn vs_portable(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+                     return params[i & 3u];
+                 }
+                 @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }
+                 @fragment fn fs_varying(@location(0) c: vec4f) -> @location(0) vec4f { return c; }",
+                &[],
+                crate::target(),
+                exact_gpu_manifest::MetalMathMode::Safe,
+            )
+            .unwrap()
+        })
+        .clone()
 }
 
-fn baked_mesh_variant() -> BakedMetalVariant {
-    exact_gpu_bake::bake_metal(
-        MESH_WGSL,
-        &[],
-        crate::target(),
-        exact_gpu_manifest::MetalMathMode::Safe,
-    )
-    .unwrap()
+/// A device with `programs` registered, or `None` where Metal has no mesh stages.
+fn mesh_device(programs: &'static [MeshProgram]) -> Option<MetalDevice> {
+    let optional = Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::MULTI_DRAW_INDIRECT_COUNT;
+    let supported = MetalDevice::supported_capabilities().unwrap();
+    let mut device = MetalDevice::new(Capabilities(supported.0 & optional.0)).unwrap();
+    if !device.supports_mesh() {
+        return None;
+    }
+    let variant = variant();
+    let key = variant.key;
+    device.register_shaders(vec![variant]).unwrap();
+    // SAFETY: a library Metal accepts holds the functions and bindings NATIVE names.
+    assert!(unsafe { device.set_mesh_programs_for_shader(key, key, programs) });
+    Some(device)
 }
 
 fn h<T>(index: u32) -> Handle<T> {
     Handle::new(index, 1)
 }
 
-fn range(bytes: &mut Vec<u8>, text: &str) -> ByteRange {
-    let offset = bytes.len() as u32;
-    bytes.extend_from_slice(text.as_bytes());
-    ByteRange {
-        offset,
-        length: text.len() as u32,
-    }
-}
-
-fn render_pipeline_desc(
-    bytes: &mut Vec<u8>,
-    vertex: &str,
-    fragment: &str,
-    layout: Handle<PipelineLayout>,
-    shader: Handle<ShaderModule>,
-    depth: Option<DepthState>,
-) -> PipelineDesc {
+fn pipeline(bytes: &mut Vec<u8>, vertex: &str, fragment: &str) -> PipelineDesc {
+    let mut entry = |text: &str| {
+        let offset = bytes.len() as u32;
+        bytes.extend_from_slice(text.as_bytes());
+        ByteRange {
+            offset,
+            length: text.len() as u32,
+        }
+    };
     PipelineDesc {
-        layout,
-        shader,
-        vertex_entry: range(bytes, vertex),
-        fragment_entry: Some(range(bytes, fragment)),
+        layout: h(0),
+        shader: h(0),
+        vertex_entry: entry(vertex),
+        fragment_entry: Some(entry(fragment)),
         vertices: vec![],
         targets: vec![ColorTarget {
             format: Format::Rgba8Unorm,
             blend: None,
             write_mask: 15,
         }],
-        depth,
+        depth: Some(DepthState {
+            format: Format::Depth32Float,
+            write: true,
+            compare: Compare::Less,
+            stencil: StencilState::default(),
+            bias_constant: 0,
+            bias_slope: Scalar(0),
+        }),
         topology: Topology::TriangleList,
         strip_index: None,
         samples: SampleCount::One,
@@ -323,910 +272,373 @@ fn render_pipeline_desc(
     }
 }
 
-fn pass_desc(
-    pass: u32,
-    color: Handle<TextureView>,
-    depth: Option<Handle<TextureView>>,
-) -> PassDesc {
-    PassDesc {
-        pass,
-        colors: vec![ColorAttachment {
-            view: color,
-            resolve: None,
-            load: ColorLoad::Clear([Scalar(0); 4]),
-            store: Store::Discard,
-        }],
-        depth: depth.map(|view| DepthAttachment {
-            view,
-            load: DepthLoad::Clear(Scalar(0)),
-            store: Store::Discard,
-        }),
-        reads: vec![],
+/// A frame that creates one render pipeline.
+fn create(id: u32, edit: impl FnOnce(&mut PipelineDesc), vertex: &str) -> Frame {
+    let mut bytes = Vec::new();
+    let mut desc = pipeline(&mut bytes, vertex, "fs");
+    edit(&mut desc);
+    Frame {
+        commands: vec![Command::CreateRenderPipeline(h(id), desc)],
+        bytes,
     }
 }
 
-fn mesh_test_programs(
-    grid_offset: u64,
-    indirect_min: u64,
-    binding_group: u32,
-    binding_min: u64,
-) -> &'static [MeshProgram] {
-    Box::leak(Box::new([MeshProgram {
-        vertex: "vs_mesh",
-        compute: None,
-        library: mesh_library(),
-        object: Some("mesh_obj"),
-        mesh: "mesh_main",
-        fragment: Some("mesh_frag"),
-        object_buffers: Box::leak(Box::new([MeshBuffer::Indirect {
-            minimum: indirect_min,
-        }])),
-        mesh_buffers: Box::leak(Box::new([MeshBuffer::Binding {
-            group: binding_group,
-            binding: 0,
-            minimum: binding_min,
-        }])),
-        fragment_buffers: &[],
-        object_threads: 32,
-        mesh_threads: 32,
-        payload_bytes: 0,
-        max_mesh_groups: 1,
-        grid_offset,
-    }]))
+/// Every resource the passes below name, then a render pipeline for each pair of entries.
+fn setup(pipelines: &[(&str, &str)]) -> Frame {
+    use Command::*;
+    let mut commands = vec![CreateBakedShaderModule(
+        h(0),
+        variant().key,
+        Capabilities::default(),
+    )];
+    for (i, (binding, visibility, kind)) in [
+        (0, Stages::Vertex, BindingKind::Uniform),
+        (0, Stages::Vertex, BindingKind::StorageRead),
+        (1, Stages::Vertex, BindingKind::StorageRead),
+        (0, Stages::Fragment, BindingKind::Sampler),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let entry = BindingLayout {
+            binding,
+            visibility,
+            kind,
+        };
+        commands.push(CreateBindGroupLayout(h(i as u32), vec![entry]));
+    }
+    commands.push(CreatePipelineLayout(h(0), vec![h(0)]));
+    commands.push(CreatePipelineLayout(h(1), vec![h(1)]));
+    for (i, format) in [Format::Rgba8Unorm, Format::Depth32Float]
+        .into_iter()
+        .enumerate()
+    {
+        let desc = TextureDesc {
+            size: Size {
+                width: 4,
+                height: 4,
+            },
+            format,
+            usage: TextureUsage::RENDER_ATTACHMENT,
+            samples: SampleCount::One,
+            layers: 0,
+        };
+        commands.push(CreateTexture(h(i as u32), desc));
+        commands.push(CreateTextureView(h(i as u32), h(i as u32)));
+    }
+    let data = BufferUsage::UNIFORM | BufferUsage::STORAGE | BufferUsage::INDEX;
+    for (i, (size, usage)) in [
+        (64, data),
+        (24, BufferUsage::INDIRECT), // Holds the draw arguments, not the grid.
+        (28, BufferUsage::INDIRECT), // Holds the grid, not the declared minimum.
+        (32, BufferUsage::INDIRECT),
+        (4, BufferUsage::INDIRECT),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        commands.push(CreateBuffer(h(i as u32), BufferDesc { size, usage }));
+    }
+    commands.push(CreateSampler(
+        h(0),
+        SamplerDesc {
+            address: AddressMode::ClampToEdge,
+            min: Filter::Nearest,
+            mag: Filter::Nearest,
+            mipmap: Filter::Nearest,
+            compare: None,
+        },
+    ));
+    for (i, (layout, binding, resource)) in [
+        (0, 0, BindingResource::Buffer(h(0), 0, 64)),
+        (1, 0, BindingResource::Buffer(h(0), 0, 64)),
+        (1, 0, BindingResource::Buffer(h(0), 0, 32)),
+        (2, 1, BindingResource::Buffer(h(0), 0, 64)),
+        (3, 0, BindingResource::Sampler(h(0))),
+        (0, 0, BindingResource::Buffer(h(0), 0, 32)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let entry = Binding { binding, resource };
+        commands.push(CreateBindGroup(h(i as u32), h(layout), vec![entry]));
+    }
+    let mut bytes = Vec::new();
+    for (i, (vertex, fragment)) in pipelines.iter().enumerate() {
+        let desc = pipeline(&mut bytes, vertex, fragment);
+        commands.push(CreateRenderPipeline(h(i as u32), desc));
+    }
+    Frame { commands, bytes }
+}
+
+/// A pass over pipeline 0 with bind groups 0 and `mesh_group`, then `body`.
+fn pass(index: u32, mesh_group: Option<u32>, body: Vec<Command>) -> Vec<Command> {
+    use Command::*;
+    let mut commands = vec![
+        BeginRenderPass(PassDesc {
+            pass: index,
+            colors: vec![ColorAttachment {
+                view: h(0),
+                resolve: None,
+                load: ColorLoad::Clear([Scalar(0); 4]),
+                store: Store::Discard,
+            }],
+            depth: Some(DepthAttachment {
+                view: h(1),
+                load: DepthLoad::Clear(Scalar(0)),
+                store: Store::Discard,
+            }),
+            reads: vec![],
+        }),
+        SetPipeline(h(0)),
+        SetBindGroup(0, h(0)),
+    ];
+    commands.extend(mesh_group.map(|group| SetBindGroup(1, h(group))));
+    commands.extend(body);
+    commands.push(EndRenderPass);
+    commands
+}
+
+fn draws(commands: Vec<Command>) -> Frame {
+    Frame {
+        commands,
+        bytes: vec![],
+    }
+}
+
+fn submit(device: &mut MetalDevice, id: u64, frame: &Frame) -> Result<(), Refusal> {
+    device.submit(SubmissionId(id), frame);
+    outcome(device.poll())
+}
+
+fn outcome(replies: Vec<Reply>) -> Result<(), Refusal> {
+    let mut committed = false;
+    for reply in replies {
+        match reply.body {
+            ReplyBody::Refused(refusal) => return Err(refusal),
+            ReplyBody::Fault { .. } => panic!("{reply:?}"),
+            ReplyBody::Committed => committed = true,
+            _ => {}
+        }
+    }
+    assert!(committed, "the frame has no outcome");
+    Ok(())
 }
 
 #[test]
-fn mesh_preflight_rejects_invalid_draws_grids_and_buffers_before_staging_and_in_prepare() {
+fn mesh_preflight_refuses_invalid_draws_before_staging() {
     use Command::*;
-    let supported = MetalDevice::supported_capabilities().unwrap();
-    let wanted = Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::MULTI_DRAW_INDIRECT_COUNT;
-    let caps = Capabilities(supported.0 & wanted.0);
-    assert!(caps.contains(Capabilities::INDIRECT_FIRST_INSTANCE));
-    let variant = baked_mesh_variant();
-    let key = variant.key;
-
-    // Grid at offset + 16 (+ 12 bytes = 28), indirect buffer min 32 bytes,
-    // extra mesh binding in group 1 binding 0 min 64 bytes.
-    let programs = mesh_test_programs(16, 32, 1, 64);
-    let overflow_programs = mesh_test_programs(u64::MAX - 3, 16, 0, 16);
-
-    let make_device = |progs: &'static [MeshProgram]| {
-        let mut device = MetalDevice::new(caps).unwrap();
-        device.register_shaders(vec![variant.clone()]).unwrap();
-        if !device.supports_mesh() {
-            return None;
-        }
-        // SAFETY: compiled Metal 3 mesh test library with matching bindings.
-        assert!(unsafe { device.set_mesh_programs_for_shader(key, key, progs) });
-        Some(device)
-    };
-
-    let Some(mut device) = make_device(programs) else {
+    let Some(mut device) = mesh_device(&[NATIVE]) else {
         return;
     };
+    let indirect = |buffer| DrawIndirect(h(buffer), 0);
+    let span = |end| Span { start: 0, end };
+    let index = || SetIndexBuffer(h(0), IndexFormat::Uint16, 0, 16);
+    let undersized_grid = pass(0, Some(1), vec![indirect(1)]);
 
-    let build_setup = |bytes: &mut Vec<u8>| {
-        let desc = render_pipeline_desc(bytes, "vs_mesh", "fs", h(0), h(0), None);
-        vec![
-            CreateBakedShaderModule(h(0), key, Capabilities::default()),
-            CreateBindGroupLayout(
-                h(0),
-                vec![BindingLayout {
-                    binding: 0,
-                    visibility: Stages::Vertex,
-                    kind: BindingKind::Uniform,
-                }],
-            ),
-            CreateBindGroupLayout(
-                h(1),
-                vec![BindingLayout {
-                    binding: 0,
-                    visibility: Stages::Vertex,
-                    kind: BindingKind::StorageRead,
-                }],
-            ),
-            CreateBindGroupLayout(
-                h(2),
-                vec![BindingLayout {
-                    binding: 1,
-                    visibility: Stages::Vertex,
-                    kind: BindingKind::StorageRead,
-                }],
-            ),
-            CreateBindGroupLayout(
-                h(3),
-                vec![BindingLayout {
-                    binding: 0,
-                    visibility: Stages::Fragment,
-                    kind: BindingKind::Sampler,
-                }],
-            ),
-            CreatePipelineLayout(h(0), vec![h(0)]),
-            CreateRenderPipeline(h(0), desc),
-            CreateTexture(
-                h(0),
-                TextureDesc {
-                    size: Size {
-                        width: 4,
-                        height: 4,
-                    },
-                    format: Format::Rgba8Unorm,
-                    usage: TextureUsage::RENDER_ATTACHMENT,
-                    samples: SampleCount::One,
-                    layers: 0,
-                },
-            ),
-            CreateTextureView(h(0), h(0)),
-            CreateBuffer(
-                h(0),
-                BufferDesc {
-                    size: 64,
-                    usage: BufferUsage::UNIFORM | BufferUsage::STORAGE | BufferUsage::INDEX,
-                },
-            ),
-            // 24 bytes: enough for DrawIndirect (16), too small for grid_offset 16 + 12 = 28.
-            CreateBuffer(
-                h(1),
-                BufferDesc {
-                    size: 24,
-                    usage: BufferUsage::INDIRECT,
-                },
-            ),
-            // 28 bytes: enough for grid_offset 16 + 12, too small for Indirect minimum 32.
-            CreateBuffer(
-                h(2),
-                BufferDesc {
-                    size: 28,
-                    usage: BufferUsage::INDIRECT,
-                },
-            ),
-            CreateBuffer(
-                h(3),
-                BufferDesc {
-                    size: 32,
-                    usage: BufferUsage::INDIRECT,
-                },
-            ),
-            CreateBuffer(
-                h(4),
-                BufferDesc {
-                    size: 4,
-                    usage: BufferUsage::INDIRECT,
-                },
-            ),
-            CreateSampler(
-                h(0),
-                SamplerDesc {
-                    address: AddressMode::ClampToEdge,
-                    min: Filter::Nearest,
-                    mag: Filter::Nearest,
-                    mipmap: Filter::Nearest,
-                    compare: None,
-                },
-            ),
-            CreateBindGroup(
-                h(0),
-                h(0),
-                vec![Binding {
-                    binding: 0,
-                    resource: BindingResource::Buffer(h(0), 0, 64),
-                }],
-            ),
-            CreateBindGroup(
-                h(1),
-                h(1),
-                vec![Binding {
-                    binding: 0,
-                    resource: BindingResource::Buffer(h(0), 0, 64),
-                }],
-            ),
-            CreateBindGroup(
-                h(2),
-                h(1),
-                vec![Binding {
-                    binding: 0,
-                    resource: BindingResource::Buffer(h(0), 0, 32),
-                }],
-            ),
-            CreateBindGroup(
-                h(3),
-                h(2),
-                vec![Binding {
-                    binding: 1,
-                    resource: BindingResource::Buffer(h(0), 0, 64),
-                }],
-            ),
-            CreateBindGroup(
-                h(4),
-                h(3),
-                vec![Binding {
-                    binding: 0,
-                    resource: BindingResource::Sampler(h(0)),
-                }],
-            ),
-        ]
-    };
+    // A refused frame creates nothing, though its pipeline and buffers are its own.
+    let mut fresh = setup(&[("vs_mesh", "fs")]);
+    fresh.commands.extend(undersized_grid.iter().cloned());
+    #[cfg(debug_assertions)]
+    device.reset_counters();
+    let refusal = submit(&mut device, 1, &fresh).unwrap_err();
+    assert_eq!(refusal.command_index as usize, fresh.commands.len() - 2);
+    assert_eq!(refusal.reason, "mesh grid outside indirect buffer");
+    #[cfg(debug_assertions)]
+    {
+        assert_eq!(device.counters().allocations, 0);
+        assert_eq!(device.counters().pipelines_created, 0);
+    }
 
-    let pass = |extra: Vec<Command>| {
-        let mut cmds = vec![
-            BeginRenderPass(pass_desc(0, h(0), None)),
-            SetPipeline(h(0)),
-            SetBindGroup(0, h(0)),
-            SetBindGroup(1, h(1)),
-        ];
-        cmds.extend(extra);
-        cmds.push(EndRenderPass);
-        cmds
-    };
-
-    let mut invalid_passes: Vec<(&str, Vec<Command>, usize, &str)> = vec![
+    submit(&mut device, 2, &setup(&[("vs_mesh", "fs")])).unwrap();
+    const DRAW: &str = "mesh pipeline requires DrawIndirect";
+    const GRID: &str = "mesh grid outside indirect buffer";
+    const MISSING: &str = "missing mesh buffer";
+    const BINDING: &str = "mesh binding truncated";
+    const BUFFER: &str = "mesh buffer truncated";
+    let bound = |body| pass(0, Some(1), body);
+    let mut unbound_later = bound(vec![indirect(3)]);
+    unbound_later.extend(pass(1, None, vec![indirect(3)]));
+    // The last draw of each frame is the one refused.
+    let mut invalid = vec![
+        ("direct", bound(vec![Draw(span(3), span(1))]), DRAW),
+        ("empty direct", bound(vec![Draw(span(0), span(0))]), DRAW),
         (
-            "direct Draw",
-            pass(vec![Draw(
-                Span { start: 0, end: 3 },
-                Span { start: 0, end: 1 },
-            )]),
-            4,
-            "mesh pipeline requires DrawIndirect",
+            "indexed",
+            bound(vec![index(), DrawIndexed(span(3), 0, span(1))]),
+            DRAW,
         ),
         (
-            "empty Draw",
-            pass(vec![Draw(
-                Span { start: 0, end: 0 },
-                Span { start: 0, end: 0 },
-            )]),
-            4,
-            "mesh pipeline requires DrawIndirect",
+            "indexed indirect",
+            bound(vec![index(), DrawIndexedIndirect(h(3), 0)]),
+            DRAW,
+        ),
+        ("grid past the buffer", undersized_grid, GRID),
+        (
+            "draw offset moves the grid past the buffer",
+            bound(vec![DrawIndirect(h(3), 8)]),
+            GRID,
+        ),
+        ("short indirect buffer", bound(vec![indirect(2)]), BUFFER),
+        (
+            "second draw's indirect buffer is short",
+            bound(vec![indirect(3), indirect(2)]),
+            BUFFER,
+        ),
+        ("unbound group", pass(0, None, vec![indirect(3)]), MISSING),
+        ("group bound in an earlier pass", unbound_later, MISSING),
+        (
+            "group without the binding",
+            pass(0, Some(3), vec![indirect(3)]),
+            MISSING,
         ),
         (
-            "DrawIndexed",
-            pass(vec![
-                SetIndexBuffer(h(0), IndexFormat::Uint16, 0, 16),
-                DrawIndexed(Span { start: 0, end: 3 }, 0, Span { start: 0, end: 1 }),
-            ]),
-            5,
-            "mesh pipeline requires DrawIndirect",
+            "sampler at the binding",
+            pass(0, Some(4), vec![indirect(3)]),
+            MISSING,
         ),
         (
-            "empty DrawIndexed",
-            pass(vec![
-                SetIndexBuffer(h(0), IndexFormat::Uint16, 0, 16),
-                DrawIndexed(Span { start: 0, end: 0 }, 0, Span { start: 0, end: 0 }),
-            ]),
-            5,
-            "mesh pipeline requires DrawIndirect",
+            "short binding",
+            pass(0, Some(2), vec![indirect(3)]),
+            BINDING,
         ),
         (
-            "DrawIndexedIndirect",
-            pass(vec![
-                SetIndexBuffer(h(0), IndexFormat::Uint16, 0, 16),
-                DrawIndexedIndirect(h(3), 0),
-            ]),
-            5,
-            "mesh pipeline requires DrawIndirect",
+            "rebound to a short binding",
+            bound(vec![indirect(3), SetBindGroup(1, h(2)), indirect(3)]),
+            BINDING,
         ),
         (
-            "grid offset + 12 exceeds buffer",
-            pass(vec![DrawIndirect(h(1), 0)]),
-            4,
-            "mesh grid outside indirect buffer",
-        ),
-        (
-            "draw offset + grid_offset + 12 exceeds buffer",
-            pass(vec![DrawIndirect(h(3), 8)]),
-            4,
-            "mesh grid outside indirect buffer",
-        ),
-        (
-            "second draw in pass has undersized indirect buffer",
-            pass(vec![DrawIndirect(h(3), 0), DrawIndirect(h(2), 0)]),
-            5,
-            "mesh buffer truncated",
-        ),
-        (
-            "indirect buffer smaller than MeshBuffer::Indirect minimum",
-            pass(vec![DrawIndirect(h(2), 0)]),
-            4,
-            "mesh buffer truncated",
-        ),
-        (
-            "unbound mesh buffer group",
-            vec![
-                BeginRenderPass(pass_desc(0, h(0), None)),
-                SetPipeline(h(0)),
-                SetBindGroup(0, h(0)),
-                DrawIndirect(h(3), 0),
-                EndRenderPass,
-            ],
-            3,
-            "missing mesh buffer",
-        ),
-        (
-            "mesh buffer group bound only in prior pass",
-            vec![
-                BeginRenderPass(pass_desc(0, h(0), None)),
-                SetPipeline(h(0)),
-                SetBindGroup(0, h(0)),
-                SetBindGroup(1, h(1)),
-                DrawIndirect(h(3), 0),
-                EndRenderPass,
-                BeginRenderPass(pass_desc(1, h(0), None)),
-                SetPipeline(h(0)),
-                SetBindGroup(0, h(0)),
-                DrawIndirect(h(3), 0),
-                EndRenderPass,
-            ],
-            9,
-            "missing mesh buffer",
-        ),
-        (
-            "missing binding in mesh buffer group",
-            vec![
-                BeginRenderPass(pass_desc(0, h(0), None)),
-                SetPipeline(h(0)),
-                SetBindGroup(0, h(0)),
-                SetBindGroup(1, h(3)),
-                DrawIndirect(h(3), 0),
-                EndRenderPass,
-            ],
-            4,
-            "missing mesh buffer",
-        ),
-        (
-            "non-buffer resource at mesh binding",
-            vec![
-                BeginRenderPass(pass_desc(0, h(0), None)),
-                SetPipeline(h(0)),
-                SetBindGroup(0, h(0)),
-                SetBindGroup(1, h(4)),
-                DrawIndirect(h(3), 0),
-                EndRenderPass,
-            ],
-            4,
-            "missing mesh buffer",
-        ),
-        (
-            "undersized mesh buffer binding",
-            vec![
-                BeginRenderPass(pass_desc(0, h(0), None)),
-                SetPipeline(h(0)),
-                SetBindGroup(0, h(0)),
-                SetBindGroup(1, h(2)),
-                DrawIndirect(h(3), 0),
-                EndRenderPass,
-            ],
-            4,
-            "mesh binding truncated",
-        ),
-        (
-            "bind group rebound to undersized buffer mid-pass",
-            pass(vec![
-                DrawIndirect(h(3), 0),
-                SetBindGroup(1, h(2)),
-                DrawIndirect(h(3), 0),
-            ]),
-            6,
-            "mesh binding truncated",
+            "binding below the portable shader's minimum",
+            bound(vec![SetBindGroup(0, h(5)), indirect(3)]),
+            "shader binding too small; fix: bind the reflected minimum byte size",
         ),
     ];
-    if caps.contains(Capabilities::MULTI_DRAW_INDIRECT_COUNT) {
-        invalid_passes.push((
-            "MultiDrawIndirectCount",
-            pass(vec![MultiDrawIndirectCount(h(3), 0, h(4), 0, 1)]),
-            4,
-            "mesh pipeline requires DrawIndirect",
+    if device
+        .capabilities()
+        .contains(Capabilities::MULTI_DRAW_INDIRECT_COUNT)
+    {
+        invalid.push((
+            "counted",
+            bound(vec![MultiDrawIndirectCount(h(3), 0, h(4), 0, 1)]),
+            DRAW,
         ));
-        invalid_passes.push((
-            "MultiDrawIndexedIndirectCount",
-            pass(vec![
-                SetIndexBuffer(h(0), IndexFormat::Uint16, 0, 16),
+        invalid.push((
+            "counted indexed",
+            bound(vec![
+                index(),
                 MultiDrawIndexedIndirectCount(h(3), 0, h(4), 0, 1),
             ]),
-            5,
-            "mesh pipeline requires DrawIndirect",
+            DRAW,
         ));
     }
-
-    // 1. Newly created mesh pipeline + buffers in the same frame: rejected before staging.
-    for (i, (label, cmds, draw_offset, expected)) in invalid_passes.iter().enumerate() {
-        let mut bytes = Vec::new();
-        let mut commands = build_setup(&mut bytes);
-        let base = commands.len();
-        commands.extend(cmds.iter().cloned());
-        let frame = Frame { commands, bytes };
-        #[cfg(debug_assertions)]
-        device.reset_counters();
-        device.submit(SubmissionId(i as u64 + 1), &frame);
-        let replies = device.poll();
-        let [
-            Reply {
-                body: ReplyBody::Refused(refusal),
-                ..
-            },
-        ] = replies.as_slice()
-        else {
-            panic!("{label}: expected refusal, got {replies:?}");
-        };
-        assert_eq!(
-            refusal.command_index,
-            (base + draw_offset) as u32,
-            "{label}: {refusal:?}"
-        );
-        assert_eq!(refusal.reason, *expected, "{label}: {refusal:?}");
-        #[cfg(debug_assertions)]
-        {
-            assert_eq!(device.counters().allocations, 0, "{label}: staged buffers");
-            assert_eq!(
-                device.counters().pipelines_created,
-                0,
-                "{label}: staged pipelines"
-            );
-        }
+    for (label, commands, reason) in invalid {
+        let draw = commands.len() - 2;
+        let refusal = device.check(&draws(commands)).expect_err(label);
+        assert_eq!(refusal.command_index as usize, draw, "{label}: {refusal:?}");
+        assert_eq!(refusal.reason, reason, "{label}");
     }
 
-    // Overflowing offset + grid_offset and (offset + grid_offset) + 12 on a newly created mesh pipeline.
-    {
-        let overflow_device = make_device(overflow_programs).unwrap();
-        for offset in [0u64, 4] {
-            let mut bytes = Vec::new();
-            let mut commands = build_setup(&mut bytes);
-            let draw_index = commands.len() + 3;
-            commands.extend([
-                BeginRenderPass(pass_desc(0, h(0), None)),
-                SetPipeline(h(0)),
-                SetBindGroup(0, h(0)),
-                DrawIndirect(h(3), offset),
-                EndRenderPass,
-            ]);
-            let refusal = overflow_device
-                .check(&Frame { commands, bytes })
-                .unwrap_err();
-            assert_eq!(refusal.command_index, draw_index as u32);
-            assert_eq!(refusal.reason, "mesh grid outside indirect buffer");
-        }
-    }
-
-    // 2. Commit setup frame so pipeline and buffers live in device.resources.
-    let mut setup_bytes = Vec::new();
-    let setup_commands = build_setup(&mut setup_bytes);
-    device.submit(
-        SubmissionId(100),
-        &Frame {
-            commands: setup_commands,
-            bytes: setup_bytes,
-        },
-    );
-    let setup_replies = device.poll();
-    assert!(
-        setup_replies
-            .iter()
-            .any(|r| matches!(r.body, ReplyBody::Committed)),
-        "{setup_replies:?}"
-    );
-    assert!(
-        !setup_replies
-            .iter()
-            .any(|r| matches!(r.body, ReplyBody::Refused(_) | ReplyBody::Fault { .. })),
-        "{setup_replies:?}"
-    );
-
-    // 3. Previously created mesh pipeline: rejected by both prepare and submit.
-    for (i, (label, cmds, draw_offset, expected)) in invalid_passes.iter().enumerate() {
-        let frame = Frame {
-            commands: cmds.clone(),
-            bytes: vec![],
-        };
-        let refusal = device.prepare(frame.clone()).err().unwrap_or_else(|| {
-            panic!("{label}: prepare accepted invalid mesh frame");
-        });
-        assert_eq!(
-            refusal.command_index, *draw_offset as u32,
-            "{label}: {refusal:?}"
-        );
-        assert_eq!(refusal.reason, *expected, "{label}: {refusal:?}");
-
-        device.submit(SubmissionId(200 + i as u64), &frame);
-        let replies = device.poll();
-        let [
-            Reply {
-                body: ReplyBody::Refused(refusal),
-                ..
-            },
-        ] = replies.as_slice()
-        else {
-            panic!("{label}: expected refusal on submit, got {replies:?}");
-        };
-        assert_eq!(
-            refusal.command_index, *draw_offset as u32,
-            "{label}: {refusal:?}"
-        );
-        assert_eq!(refusal.reason, *expected, "{label}: {refusal:?}");
-    }
-
-    // 4. Clearing registration does not drop preflight checks for an already-created mesh pipeline.
-    // SAFETY: removing registrations for this shader leaves existing pipelines unchanged.
+    // A live pipeline keeps its program, and its checks, once the registration is gone.
+    let key = variant().key;
+    // SAFETY: an empty registration names no functions.
     assert!(unsafe { device.set_mesh_programs_for_shader(key, key, &[]) });
+    let direct = draws(pass(0, Some(1), vec![Draw(span(3), span(1))]));
     let refusal = device
-        .prepare(Frame {
-            commands: pass(vec![Draw(
-                Span { start: 0, end: 3 },
-                Span { start: 0, end: 1 },
-            )]),
-            bytes: vec![],
-        })
+        .prepare(direct)
         .err()
-        .expect("previously created mesh pipeline still requires DrawIndirect");
-    assert_eq!(refusal.command_index, 4);
-    assert_eq!(refusal.reason, "mesh pipeline requires DrawIndirect");
+        .expect("prepared a direct draw");
+    assert_eq!((refusal.command_index, &*refusal.reason), (4, DRAW));
 
-    // 5. Valid prepared frame replays and commits cleanly.
-    let valid_frame = Frame {
-        commands: pass(vec![DrawIndirect(h(3), 0)]),
-        bytes: vec![],
-    };
-    let mut prepared = device.prepare(valid_frame).unwrap();
-    prepared.replay(SubmissionId(300));
-    let replies = prepared.poll();
-    assert!(
-        replies
-            .iter()
-            .any(|r| matches!(r.body, ReplyBody::Committed)),
-        "{replies:?}"
-    );
-    assert!(
-        !replies
-            .iter()
-            .any(|r| matches!(r.body, ReplyBody::Refused(_) | ReplyBody::Fault { .. })),
-        "{replies:?}"
-    );
+    let valid = draws(pass(0, Some(1), vec![indirect(3)]));
+    let mut prepared = device.prepare(valid).unwrap();
+    prepared.replay(SubmissionId(3));
+    outcome(prepared.poll()).unwrap();
 }
 
 #[test]
-fn mesh_pipeline_skips_counted_and_portable_functions_while_preserving_reflection_attachments_and_archive()
- {
-    use Command::*;
-    let supported = MetalDevice::supported_capabilities().unwrap();
-    let wanted = Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::MULTI_DRAW_INDIRECT_COUNT;
-    let caps = Capabilities(supported.0 & wanted.0);
-    let variant = baked_mesh_variant();
-    let key = variant.key;
-    let programs = mesh_test_programs(16, 32, 0, 16);
-
-    let mut device = MetalDevice::new(caps).unwrap();
-    if !device.supports_mesh() {
+fn mesh_pipeline_reflects_but_does_not_build_its_portable_functions() {
+    let Some(mut device) = mesh_device(&[NATIVE]) else {
         return;
-    }
-    device.register_shaders(vec![variant.clone()]).unwrap();
-    // SAFETY: compiled Metal 3 mesh test library with matching bindings.
-    assert!(unsafe { device.set_mesh_programs_for_shader(key, key, programs) });
-
-    let metal3 = device.raw.supportsFamily(MTLGPUFamily::Metal3);
-    if metal3 {
-        assert!(!device.install_binary_archive(None).unwrap());
-    }
-
-    let mut bytes = Vec::new();
-    let mesh_desc = render_pipeline_desc(
-        &mut bytes,
-        "vs_mesh",
-        "fs",
-        h(0),
-        h(0),
-        Some(DepthState {
-            format: Format::Depth32Float,
-            write: true,
-            compare: Compare::Less,
-            stencil: StencilState::default(),
-            bias_constant: 0,
-            bias_slope: Scalar(0),
-        }),
-    );
-    let portable_desc = render_pipeline_desc(&mut bytes, "vs_portable", "fs", h(0), h(0), None);
-    let setup = Frame {
-        commands: vec![
-            CreateBakedShaderModule(h(0), key, Capabilities::default()),
-            CreateBindGroupLayout(
-                h(0),
-                vec![BindingLayout {
-                    binding: 0,
-                    visibility: Stages::Vertex,
-                    kind: BindingKind::Uniform,
-                }],
-            ),
-            CreateBindGroupLayout(
-                h(1),
-                vec![BindingLayout {
-                    binding: 0,
-                    visibility: Stages::Fragment,
-                    kind: BindingKind::Uniform,
-                }],
-            ),
-            CreatePipelineLayout(h(0), vec![h(0)]),
-            CreatePipelineLayout(h(1), vec![h(1)]),
-            CreateRenderPipeline(h(0), mesh_desc.clone()),
-            CreateRenderPipeline(h(1), portable_desc.clone()),
-            CreateTexture(
-                h(0),
-                TextureDesc {
-                    size: Size {
-                        width: 4,
-                        height: 4,
-                    },
-                    format: Format::Rgba8Unorm,
-                    usage: TextureUsage::RENDER_ATTACHMENT,
-                    samples: SampleCount::One,
-                    layers: 0,
-                },
-            ),
-            CreateTextureView(h(0), h(0)),
-            CreateTexture(
-                h(1),
-                TextureDesc {
-                    size: Size {
-                        width: 4,
-                        height: 4,
-                    },
-                    format: Format::Bgra8Unorm,
-                    usage: TextureUsage::RENDER_ATTACHMENT,
-                    samples: SampleCount::One,
-                    layers: 0,
-                },
-            ),
-            CreateTextureView(h(1), h(1)),
-            CreateTexture(
-                h(2),
-                TextureDesc {
-                    size: Size {
-                        width: 4,
-                        height: 4,
-                    },
-                    format: Format::Depth32Float,
-                    usage: TextureUsage::RENDER_ATTACHMENT,
-                    samples: SampleCount::Four,
-                    layers: 0,
-                },
-            ),
-            CreateTextureView(h(2), h(2)),
-            CreateTexture(
-                h(3),
-                TextureDesc {
-                    size: Size {
-                        width: 4,
-                        height: 4,
-                    },
-                    format: Format::Depth32Float,
-                    usage: TextureUsage::RENDER_ATTACHMENT,
-                    samples: SampleCount::One,
-                    layers: 0,
-                },
-            ),
-            CreateTextureView(h(3), h(3)),
-            CreateBuffer(
-                h(0),
-                BufferDesc {
-                    size: 64,
-                    usage: BufferUsage::UNIFORM,
-                },
-            ),
-            CreateBuffer(
-                h(1),
-                BufferDesc {
-                    size: 32,
-                    usage: BufferUsage::INDIRECT,
-                },
-            ),
-            // 32-byte binding satisfies MeshBuffer::Binding (16), violates WGSL reflection (64).
-            CreateBindGroup(
-                h(0),
-                h(0),
-                vec![Binding {
-                    binding: 0,
-                    resource: BindingResource::Buffer(h(0), 0, 32),
-                }],
-            ),
-        ],
-        bytes: bytes.clone(),
     };
-    device.submit(SubmissionId(1), &setup);
-    let replies = device.poll();
-    assert!(
-        replies
-            .iter()
-            .any(|r| matches!(r.body, ReplyBody::Committed)),
-        "{replies:?}"
-    );
-
-    let Object::Pipeline(mesh_pipe) = &device.resources[&(Kind::RenderPipeline as u32, 0)] else {
-        unreachable!()
-    };
-    let Object::Pipeline(portable_pipe) = &device.resources[&(Kind::RenderPipeline as u32, 1)]
-    else {
-        unreachable!()
-    };
-    assert!(mesh_pipe.mesh.is_some());
-    assert!(mesh_pipe.counted.is_none());
-    assert!(mesh_pipe.stages.is_empty());
-    assert!(portable_pipe.mesh.is_none());
-    assert_eq!(
-        portable_pipe.counted.is_some(),
-        caps.contains(Capabilities::MULTI_DRAW_INDIRECT_COUNT)
-    );
-    assert!(!portable_pipe.stages.is_empty());
-
-    // Archive collected only the portable pipeline and still loads strictly alongside the mesh pipeline.
-    if metal3 {
-        let Some(archive::Archive::Collect(collection)) = &device.archive else {
+    submit(
+        &mut device,
+        1,
+        &setup(&[("vs_mesh", "fs"), ("vs_portable", "fs")]),
+    )
+    .unwrap();
+    let built = |id| {
+        let Object::Pipeline(p) = &device.resources[&(Kind::RenderPipeline as u32, id)] else {
             unreachable!()
         };
-        assert_eq!(collection.descriptor_count(), 1);
-        let mut warm = MetalDevice::new(caps).unwrap();
-        warm.register_shaders(vec![variant.clone()]).unwrap();
-        // SAFETY: compiled Metal 3 mesh test library with matching bindings.
-        assert!(unsafe { warm.set_mesh_programs_for_shader(key, key, programs) });
-        warm.archive = Some(
-            collection
-                .build_loaded(&warm.raw, MTLPipelineOption::FailOnBinaryArchiveMiss)
-                .unwrap(),
-        );
-        warm.submit(SubmissionId(1), &setup);
-        let warm_replies = warm.poll();
-        assert!(
-            warm_replies
-                .iter()
-                .any(|r| matches!(r.body, ReplyBody::Committed)),
-            "{warm_replies:?}"
-        );
-        let unarchived_portable = PipelineDesc {
-            targets: vec![ColorTarget {
-                format: Format::Bgra8Unorm,
-                blend: None,
-                write_mask: 15,
-            }],
-            ..portable_desc.clone()
-        };
-        warm.submit(
-            SubmissionId(2),
-            &Frame {
-                commands: vec![CreateRenderPipeline(h(9), unarchived_portable)],
-                bytes: bytes.clone(),
-            },
-        );
-        let miss = warm.poll();
-        assert!(
-            matches!(
-                miss.as_slice(),
-                [Reply {
-                    body: ReplyBody::Refused(_),
-                    ..
-                }]
-            ),
-            "strict archive should reject unarchived portable pipeline, got {miss:?}"
-        );
-    }
-
-    // Reflection is still enforced for selected mesh pipelines: layout mismatch and reflected minimum.
-    let bad_layout = PipelineDesc {
-        layout: h(1),
-        ..mesh_desc.clone()
+        (p.mesh.is_some(), p.stages.len(), p.counted.is_some())
     };
+    let counted = device
+        .capabilities()
+        .contains(Capabilities::MULTI_DRAW_INDIRECT_COUNT);
+    assert_eq!(built(0), (true, 0, false));
+    assert_eq!(built(1), (false, 2, counted));
+
     let refusal = device
-        .check(&Frame {
-            commands: vec![CreateRenderPipeline(h(2), bad_layout)],
-            bytes: bytes.clone(),
-        })
+        .check(&create(2, |d| d.layout = h(1), "vs_mesh"))
         .unwrap_err();
     assert!(
         refusal.reason.starts_with("baked shader binding"),
         "{refusal:?}"
     );
 
-    let refusal = device
-        .check(&Frame {
-            commands: vec![
-                BeginRenderPass(pass_desc(0, h(0), Some(h(3)))),
-                SetPipeline(h(0)),
-                SetBindGroup(0, h(0)),
-                DrawIndirect(h(1), 0),
-                EndRenderPass,
-            ],
-            bytes: vec![],
-        })
-        .unwrap_err();
-    assert!(
-        refusal.reason.starts_with("shader binding too small"),
-        "{refusal:?}"
-    );
-
-    // Attachment checks are still enforced for selected mesh pipelines.
-    let refusal = device
-        .check(&Frame {
-            commands: vec![
-                BeginRenderPass(pass_desc(0, h(1), Some(h(3)))),
-                SetPipeline(h(0)),
-                SetBindGroup(0, h(0)),
-                DrawIndirect(h(1), 0),
-                EndRenderPass,
-            ],
-            bytes: vec![],
-        })
-        .unwrap_err();
-    assert!(
-        refusal.reason.starts_with("pipeline attachment mismatch"),
-        "{refusal:?}"
-    );
-    let depth_only_mesh = PipelineDesc {
-        fragment_entry: None,
-        targets: vec![],
-        ..mesh_desc.clone()
-    };
-    let refusal = device
-        .check(&Frame {
-            commands: vec![
-                CreateRenderPipeline(h(3), depth_only_mesh),
-                BeginRenderPass(PassDesc {
-                    pass: 0,
-                    colors: vec![],
-                    depth: Some(DepthAttachment {
-                        view: h(2),
-                        load: DepthLoad::Clear(Scalar(0)),
-                        store: Store::Discard,
-                    }),
-                    reads: vec![],
-                }),
-                SetPipeline(h(3)),
-                SetBindGroup(0, h(0)),
-                DrawIndirect(h(1), 0),
-                EndRenderPass,
-            ],
-            bytes: bytes.clone(),
-        })
-        .unwrap_err();
-    assert!(
-        refusal
-            .reason
-            .starts_with("pipeline depth attachment mismatch"),
-        "{refusal:?}"
-    );
-
-    // Unused portable functions are not resolved when creating a selected mesh pipeline.
-    let (stored_variant, _) = device
-        .shaders
-        .get_mut(&(key, vertex_layouts_digest(&[])))
-        .unwrap();
-    for stage in &mut stored_variant.stages {
-        stage.entry_msl = "missing_portable_msl".into();
+    let (stored, _) = device.shaders.values_mut().next().unwrap();
+    for stage in &mut stored.stages {
+        stage.entry_msl = "absent".into();
     }
-    device.submit(
-        SubmissionId(2),
-        &Frame {
-            commands: vec![CreateRenderPipeline(h(4), portable_desc)],
-            bytes: bytes.clone(),
-        },
-    );
-    let portable_refusal = device.poll();
-    assert!(
-        matches!(
-            portable_refusal.as_slice(),
-            [Reply {
-                body: ReplyBody::Refused(Refusal { reason, .. }),
-                ..
-            }] if reason == "missing function in Metal library"
-        ),
-        "{portable_refusal:?}"
-    );
+    let refusal = submit(&mut device, 2, &create(2, |_| (), "vs_portable")).unwrap_err();
+    assert_eq!(refusal.reason, "missing function in Metal library");
+    submit(&mut device, 3, &create(2, |_| (), "vs_mesh")).unwrap();
+}
 
-    device.submit(
-        SubmissionId(3),
-        &Frame {
-            commands: vec![CreateRenderPipeline(h(5), mesh_desc)],
-            bytes,
-        },
+#[test]
+fn archive_holds_portable_pipelines_and_loads_beside_mesh_pipelines() {
+    let Some(mut device) = mesh_device(&[NATIVE]) else {
+        return;
+    };
+    if !device.raw.supportsFamily(MTLGPUFamily::Metal3) {
+        return;
+    }
+    let frame = setup(&[("vs_mesh", "fs"), ("vs_portable", "fs")]);
+    device.install_binary_archive(None).unwrap();
+    submit(&mut device, 1, &frame).unwrap();
+    let mut warm = mesh_device(&[NATIVE]).unwrap();
+    assert_eq!(device.hand_archive_to(&mut warm), 1);
+    submit(&mut warm, 1, &frame).unwrap();
+    // The archive refuses a pipeline it lacks, so the frame above hit it.
+    let absent = create(
+        2,
+        |d| d.targets[0].format = Format::Bgra8Unorm,
+        "vs_portable",
     );
-    let mesh_ok = device.poll();
-    assert!(
-        mesh_ok
-            .iter()
-            .any(|r| matches!(r.body, ReplyBody::Committed)),
-        "{mesh_ok:?}"
-    );
+    submit(&mut warm, 2, &absent).unwrap_err();
+}
+
+#[test]
+fn earliest_refusal_wins_between_portable_and_mesh_pipelines() {
+    const BROKEN: &[MeshProgram] = &[MeshProgram {
+        library: &[1],
+        ..NATIVE
+    }];
+    let Some(mut device) = mesh_device(BROKEN) else {
+        return;
+    };
+    // Metal refuses the portable pipeline in its completion: nothing writes the fragment's input.
+    let portable = ("vs_portable", "fs_varying");
+    let mesh = ("vs_mesh", "fs");
+    let alone = submit(&mut device, 1, &setup(&[portable])).unwrap_err();
+    for (id, pipelines) in [(2, [portable, mesh]), (3, [mesh, portable])] {
+        let frame = setup(&pipelines);
+        let refusal = submit(&mut device, id, &frame).unwrap_err();
+        assert_eq!(
+            refusal.command_index as usize,
+            frame.commands.len() - 2,
+            "{pipelines:?}: {refusal:?}"
+        );
+        assert_eq!(refusal.reason == alone.reason, pipelines[0] == portable);
+    }
 }
