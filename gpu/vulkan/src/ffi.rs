@@ -724,6 +724,25 @@ impl<M: crate::Mode> crate::GraphicsQueue<M> {
         self.register(artifacts)
     }
 
+    /// Register a new key for the same modules with pipeline specialization values.
+    ///
+    /// # Safety
+    /// The shader must satisfy register_shaders and declare matching scalar
+    /// types for the supplied IDs. The specialized module must remain valid.
+    pub unsafe fn register_specialized(
+        &mut self,
+        mut artifact: exact_gpu_manifest::vulkan::BakedVulkanShader,
+        constants: &exact_gpu_manifest::PipelineConstants,
+    ) -> std::result::Result<(), String> {
+        artifact.verify()?;
+        artifact.reflection.key = constants.key(artifact.reflection.key);
+        artifact.manifest_sha256 = artifact.digest();
+        self.install(
+            vec![artifact],
+            crate::resources::Specialization::new(constants),
+        )
+    }
+
     /// Registers the validated artifact identified by an independent build-time pin.
     ///
     /// # Safety

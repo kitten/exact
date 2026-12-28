@@ -715,61 +715,8 @@ fn metal_compute_pass_emits_timestamp_queries_when_granted() {
 fn main(@builtin(global_invocation_id) id: vec3u) {
     data[id.x] = id.x + 1u;
 }";
-    let mut fb = FrameBuilder::new();
-    let src = fb.push_bytes(wgsl.as_bytes());
-    let entry = fb.push_bytes(b"main");
-    let buf = Handle::new(0, 1);
-    let sh = Handle::new(0, 1);
-    let bgl = Handle::new(0, 1);
-    let bg = Handle::new(0, 1);
-    let pl = Handle::new(0, 1);
-    let cp = Handle::new(0, 1);
-    fb.commands.extend([
-        Command::CreateBuffer(
-            buf,
-            BufferDesc {
-                size: 16,
-                usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
-            },
-        ),
-        Command::CreateShaderModule(sh, src, Capabilities(0)),
-        Command::CreateBindGroupLayout(
-            bgl,
-            vec![BindingLayout {
-                binding: 0,
-                visibility: Stages::Compute,
-                kind: BindingKind::StorageReadWrite,
-            }],
-        ),
-        Command::CreateBindGroup(
-            bg,
-            bgl,
-            vec![Binding {
-                binding: 0,
-                resource: BindingResource::Buffer(buf, 0, 16),
-            }],
-        ),
-        Command::CreatePipelineLayout(pl, vec![bgl]),
-        Command::CreateComputePipeline(
-            cp,
-            ComputePipelineDesc {
-                layout: pl,
-                shader: sh,
-                entry,
-            },
-        ),
-        Command::BeginComputePass(ComputePassDesc {
-            reads: vec![],
-            writes: vec![],
-            pass: 77,
-        }),
-        Command::SetComputePipeline(cp),
-        Command::SetComputeBindGroup(0, bg),
-        Command::DispatchWorkgroups(1, 1, 1),
-        Command::EndComputePass,
-    ]);
     let rec = rewrite_frames(
-        &[fb.build()],
+        &[compute_frame(wgsl)],
         exact_gpu_metal::target(),
         MetalMathMode::DefaultFast,
     )
@@ -956,4 +903,103 @@ fn ok_main(@builtin(global_invocation_id) id: vec3u) {
             .any(|r| matches!(&r.body, ReplyBody::Refused(refusal) if refusal.reason.contains("alignment"))),
         "expected ReadBuffer alignment refusal, got {replies:?}"
     );
+}
+
+fn compute_frame(wgsl: &str) -> Frame {
+    let mut fb = FrameBuilder::new();
+    let src = fb.push_bytes(wgsl.as_bytes());
+    let entry = fb.push_bytes(b"main");
+    let buf = Handle::new(0, 1);
+    let sh = Handle::new(0, 1);
+    let bgl = Handle::new(0, 1);
+    let bg = Handle::new(0, 1);
+    let pl = Handle::new(0, 1);
+    let cp = Handle::new(0, 1);
+    fb.commands.extend([
+        Command::CreateBuffer(
+            buf,
+            BufferDesc {
+                size: 16,
+                usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+            },
+        ),
+        Command::CreateShaderModule(sh, src, Capabilities(0)),
+        Command::CreateBindGroupLayout(
+            bgl,
+            vec![BindingLayout {
+                binding: 0,
+                visibility: Stages::Compute,
+                kind: BindingKind::StorageReadWrite,
+            }],
+        ),
+        Command::CreateBindGroup(
+            bg,
+            bgl,
+            vec![Binding {
+                binding: 0,
+                resource: BindingResource::Buffer(buf, 0, 16),
+            }],
+        ),
+        Command::CreatePipelineLayout(pl, vec![bgl]),
+        Command::CreateComputePipeline(
+            cp,
+            ComputePipelineDesc {
+                layout: pl,
+                shader: sh,
+                entry,
+            },
+        ),
+        Command::BeginComputePass(ComputePassDesc {
+            reads: vec![],
+            writes: vec![],
+            pass: 77,
+        }),
+        Command::SetComputePipeline(cp),
+        Command::SetComputeBindGroup(0, bg),
+        Command::DispatchWorkgroups(1, 1, 1),
+        Command::EndComputePass,
+    ]);
+    fb.build()
+}
+
+#[test]
+fn native_specializations_share_the_library_and_produce_distinct_results() {
+    use exact_gpu_bake::{Specialization, SpecializedShader};
+    use exact_gpu_manifest::{ConstantValue, PipelineConstants};
+    let src = "@id(7) override bias:u32=1; override extra:u32=1;
+        @group(0) @binding(0) var<storage, read_write> data: array<u32>;
+        @compute @workgroup_size(4) fn main(@builtin(global_invocation_id) id:vec3u){
+            data[id.x]=id.x+bias+extra+1u;
+        }";
+    let shader = SpecializedShader::new(src, &[], Specialization::Native).unwrap();
+    let variant = shader
+        .bake_metal(&[], exact_gpu_metal::target(), MetalMathMode::Safe)
+        .unwrap();
+    for (pairs, expected) in [(&[][..], 3u32), (&[(7, ConstantValue::U32(9))][..], 11u32)] {
+        let mut device = MetalDevice::new(Capabilities::default()).unwrap();
+        let constants = PipelineConstants::new(pairs).unwrap();
+        let key = constants.key(variant.key);
+        device
+            .register_specialized(vec![variant.clone()], constants)
+            .unwrap();
+        let mut frame = compute_frame(src);
+        for command in &mut frame.commands {
+            if let Command::CreateShaderModule(handle, _, caps) = command {
+                *command = Command::CreateBakedShaderModule(*handle, key, *caps);
+            }
+        }
+        frame.commands.push(Command::ReadBuffer {
+            buffer: Handle::new(0, 1),
+            offset: 0,
+            size: 16,
+            into: 1,
+        });
+        let replies = replay_all(&mut device, &[frame]);
+        assert_eq!(
+            buffer_readbacks(&replies)[0].1,
+            (expected..expected + 4)
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+    }
 }
