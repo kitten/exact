@@ -517,6 +517,12 @@ fn bc4_buffer_copy_and_patch_are_visible_to_compute() {
             match reply.body {
                 ReplyBody::BufferReadback { id: 1, bytes } => {
                     assert_eq!(bytes, [51, 0, 0, 0, 204, 0, 0, 0, 51, 0, 0, 0]);
+                    #[cfg(debug_assertions)]
+                    assert_eq!(
+                        dev.pass_submits(),
+                        1,
+                        "copies and sampling share an encoder"
+                    );
                     return;
                 }
                 ReplyBody::Refused(r) => panic!("{r:?}"),

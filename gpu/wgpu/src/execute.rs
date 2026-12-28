@@ -361,6 +361,75 @@ impl WgpuDevice {
         diagnostic(id, source, info, origin)
     }
 
+    pub(crate) fn copy_blocks(&self, encoder: &mut wgpu::CommandEncoder, command: &Command) {
+        use Command::*;
+        let (source, target, offset, pitch, region, layer, mip) = match command {
+            CopyBlocks { source, target } => {
+                let desc = &self.resources.textures[&target.index].1;
+                let region = Rect {
+                    x: 0,
+                    y: 0,
+                    width: desc.size.width,
+                    height: desc.size.height,
+                };
+                (
+                    source,
+                    target,
+                    0,
+                    desc.format.row_bytes(region.width) as u32,
+                    region,
+                    0,
+                    0,
+                )
+            }
+            CopyBlockRegion {
+                source,
+                target,
+                offset,
+                bytes_per_row,
+                region,
+                layer,
+                mip,
+            } => (
+                source,
+                target,
+                *offset,
+                *bytes_per_row,
+                region.clone(),
+                *layer,
+                *mip,
+            ),
+            _ => unreachable!("expected a compressed buffer copy"),
+        };
+        let (texture, desc) = &self.resources.textures[&target.index];
+        let (bw, bh) = desc.format.block_size();
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.resources.buffers[&source.index],
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: mip,
+                origin: wgpu::Origin3d {
+                    x: region.x,
+                    y: region.y,
+                    z: layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: region.width.next_multiple_of(bw),
+                height: region.height.next_multiple_of(bh),
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     pub(crate) fn command(&mut self, frame: &Frame, index: usize) -> Option<Presentation> {
         use Command::*;
         match &frame.commands[index] {
@@ -583,59 +652,6 @@ impl WgpuDevice {
                 let (texture, desc) = &self.resources.textures[&h.index];
                 self.copy_out(texture, desc, *id, index);
             }
-            CopyBlocks { source, target } | CopyBlockRegion { source, target, .. } => {
-                let (texture, desc) = &self.resources.textures[&target.index];
-                let (offset, pitch, region, layer, mip) = match &frame.commands[index] {
-                    CopyBlockRegion {
-                        offset,
-                        bytes_per_row,
-                        region,
-                        layer,
-                        mip,
-                        ..
-                    } => (*offset, *bytes_per_row, region.clone(), *layer, *mip),
-                    _ => (
-                        0,
-                        desc.format.row_bytes(desc.size.width) as u32,
-                        Rect {
-                            x: 0,
-                            y: 0,
-                            width: desc.size.width,
-                            height: desc.size.height,
-                        },
-                        0,
-                        0,
-                    ),
-                };
-                let (bw, bh) = desc.format.block_size();
-                let mut encoder = self.raw.create_command_encoder(&Default::default());
-                encoder.copy_buffer_to_texture(
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &self.resources.buffers[&source.index],
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset,
-                            bytes_per_row: Some(pitch),
-                            rows_per_image: None,
-                        },
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture,
-                        mip_level: mip,
-                        origin: wgpu::Origin3d {
-                            x: region.x,
-                            y: region.y,
-                            z: layer,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width: region.width.next_multiple_of(bw),
-                        height: region.height.next_multiple_of(bh),
-                        depth_or_array_layers: 1,
-                    },
-                );
-                self.queue.submit([encoder.finish()]);
-            }
             CopyTexture {
                 source,
                 region: r,
@@ -694,7 +710,9 @@ impl WgpuDevice {
                 size,
                 into,
             } => self.read_buffer(index, *buffer, *offset, *size, *into),
-            BeginRenderPass(_)
+            CopyBlocks { .. }
+            | CopyBlockRegion { .. }
+            | BeginRenderPass(_)
             | SetPipeline(_)
             | SetBindGroup(..)
             | SetVertexBuffer(..)

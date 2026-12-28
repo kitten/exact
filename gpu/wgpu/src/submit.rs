@@ -467,6 +467,18 @@ impl WgpuDevice {
                     .push((self.current, start as u32, Box::pin(scope.pop())));
                 self.park_pass_encoder(&mut encoder, batch_start, enc);
                 i += len + 1;
+            } else if matches!(
+                frame.commands[i],
+                Command::CopyBlocks { .. } | Command::CopyBlockRegion { .. }
+            ) {
+                // Buffer copies are ordered in the encoder. Queue writes still
+                // flush the batch before changing any source data.
+                let scope = self.raw.push_error_scope(wgpu::ErrorFilter::Validation);
+                let (batch_start, mut enc) = self.open_pass_encoder(&mut encoder, start as u32);
+                self.copy_blocks(&mut enc, &frame.commands[i]);
+                self.errors
+                    .push((self.current, start as u32, Box::pin(scope.pop())));
+                self.park_pass_encoder(&mut encoder, batch_start, enc);
             } else if matches!(frame.commands[i], Command::Destroy(_, _)) {
                 // Resources::remove drops wgpu handles without calling Buffer::destroy or
                 // Texture::destroy; recorded passes retain references until submit. If remove
