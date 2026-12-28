@@ -545,6 +545,7 @@ fn probe_pipelines_on_this_executor() {
             d.shaders.insert(
                 key,
                 Rc::new(Shader {
+                    constants: None,
                     mesh_modules: None,
                     artifact,
                     modules,

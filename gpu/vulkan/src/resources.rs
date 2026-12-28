@@ -589,20 +589,11 @@ impl Group {
         if let Some(array) = layout.storage.and_then(|s| s.array) {
             let mut infos = Vec::with_capacity(array.windows.len());
             for window in array.windows {
-                let Some(BindingResource::Buffer(h, offset, size)) = entries
-                    .iter()
-                    .find(|e| e.binding == window.binding)
-                    .map(|e| &e.resource)
-                else {
-                    return Err("mesh storage source missing".to_string().into());
-                };
-                let length = window
-                    .range(*size)
-                    .ok_or("mesh window outside bound slice".to_string())?;
+                let (index, offset, length) = window.resolve(entries).map_err(str::to_owned)?;
                 infos.push(
                     vk::DescriptorBufferInfo::default()
-                        .buffer(r.buffer(h.index).raw())
-                        .offset(offset + window.offset)
+                        .buffer(r.buffer(index).raw())
+                        .offset(offset)
                         .range(length),
                 );
             }
@@ -1024,7 +1015,8 @@ impl<M: Mode> GraphicsQueue<M> {
         };
         use Command::*;
         #[cfg(target_os = "android")]
-        let slots = TexturePlacements::plan_excluding(frame, |id| self.layer_memory.contains_key(&id));
+        let slots =
+            TexturePlacements::plan_excluding(frame, |id| self.layer_memory.contains_key(&id));
         #[cfg(not(target_os = "android"))]
         let slots = TexturePlacements::plan(frame);
         let mut staged = Objects::default();
@@ -1066,9 +1058,9 @@ impl<M: Mode> GraphicsQueue<M> {
                     ))
                 }
                 #[cfg(target_os = "android")]
-                CreateTexture(_, d) if self.layer_memory.contains_key(&id) => {
-                    Object::Texture(Rc::new(Texture::in_layer(cx, d, &self.layer_memory[&id]).map_err(fail)?))
-                }
+                CreateTexture(_, d) if self.layer_memory.contains_key(&id) => Object::Texture(
+                    Rc::new(Texture::in_layer(cx, d, &self.layer_memory[&id]).map_err(fail)?),
+                ),
                 CreateTexture(_, d) | CreateMipTexture(_, d, _) => {
                     let levels = if let CreateMipTexture(_, _, n) = c {
                         *n
@@ -1201,13 +1193,10 @@ impl<M: Mode> GraphicsQueue<M> {
                     let layout = r.pipeline_layout(d.layout.index).clone();
                     let shader = r.shader(d.shader.index);
                     let name = arena(frame, d.entry).map_err(|e| fail(e.into()))?;
-                    let name = if let Some((from, to)) = cx.mesh_program().and_then(|p| p.compute)
-                        && name == from.as_bytes()
-                    {
-                        to.as_bytes()
-                    } else {
-                        name
-                    };
+                    let name = cx
+                        .mesh_selection()
+                        .and_then(|s| s.producer(shader.artifact.reflection.key, name))
+                        .unwrap_or(name);
                     let reflected = &shader.artifact.reflection.entries;
                     let idx = reflected
                         .iter()
