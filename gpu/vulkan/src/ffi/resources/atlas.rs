@@ -78,11 +78,10 @@ impl Context {
             pages: Some(Box::new(SparseDepth {
                 pages: RefCell::new(pages),
                 unmapped: self.binary()?,
-                bound: if self.semaphore == vk::Semaphore::null() {
-                    SparseCompletion::Host(self.fence()?)
-                } else {
-                    SparseCompletion::Queue(self.binary()?)
-                },
+                bound: self.binary()?,
+                prior: (self.semaphore == vk::Semaphore::null())
+                    .then(|| self.binary())
+                    .transpose()?,
             })),
         }))
     }
@@ -101,9 +100,8 @@ impl Context {
         for bind in &mut remove {
             bind.memory_offset = 0;
         }
-        // SAFETY: Slots belong to this image. The queue waits for the previous
-        // serial before reusing a slot or binary semaphore. Without a timeline,
-        // the host waits for the prior submission and the bind's own fence.
+        // SAFETY: Slots belong to this image. Both paths order the previous
+        // upload's wait on bound before reusing any slot or binary semaphore.
         unsafe {
             for bind in &mut add {
                 bind.memory = allocation.memory();
@@ -129,35 +127,22 @@ impl Context {
             let mut values = vk::TimelineSemaphoreSubmitInfo::default()
                 .wait_semaphore_values(&prior_value)
                 .signal_semaphore_values(&[0]);
-            let ready;
+            let ready = [sync.bound.raw];
             let mut batches = [unmap, map];
             let active =
                 &mut batches[usize::from(remove.is_empty())..2 - usize::from(add.is_empty())];
-            match &sync.bound {
-                SparseCompletion::Queue(signal) => {
-                    ready = [signal.raw];
-                    active[0] = active[0].wait_semaphores(&timeline).push_next(&mut values);
-                    let last = active.last_mut().unwrap();
-                    *last = last.signal_semaphores(&ready);
-                    self.raw
-                        .queue_bind_sparse(self.queue, active, vk::Fence::null())?;
-                    self.sparse_bind_pending.set(true);
-                    Ok(Some(signal.raw))
-                }
-                SparseCompletion::Host(fence) => {
-                    self.wait(prior)?;
-                    self.raw.reset_fences(&[fence.raw])?;
-                    self.raw.queue_bind_sparse(self.queue, active, fence.raw)?;
-                    self.sparse_bind_pending.set(true);
-                    self.raw.wait_for_fences(
-                        &[fence.raw],
-                        true,
-                        crate::present::BOUND.as_nanos() as u64,
-                    )?;
-                    self.sparse_bind_pending.set(false);
-                    Ok(None)
-                }
+            if let Some(signal) = &sync.prior {
+                self.signal_sparse_prior(signal)?;
+                active[0] = active[0].wait_semaphores(std::slice::from_ref(&signal.raw));
+            } else {
+                active[0] = active[0].wait_semaphores(&timeline).push_next(&mut values);
             }
+            let last = active.last_mut().unwrap();
+            *last = last.signal_semaphores(&ready);
+            self.raw
+                .queue_bind_sparse(self.queue, active, vk::Fence::null())?;
+            self.sparse_bind_pending.set(true);
+            Ok(Some(sync.bound.raw))
         }
     }
 }

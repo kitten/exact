@@ -894,11 +894,20 @@ fn atlas_stream_is_bounded_and_loses_partial_mappings_on_failure() {
     let a = [AtlasTile { x: 0, y: 0 }];
     d.hold_completion_at(Some(0));
     for tiles in [&a[..], &[], &a] {
-        d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(tiles))
-            .unwrap();
+        assert_eq!(
+            d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(tiles))
+                .unwrap(),
+            AtlasEnqueue::Queued
+        );
     }
-    assert!(d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(&[])).is_err());
-    d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(&a)).unwrap();
+    assert_eq!(
+        d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(&[])).unwrap(),
+        AtlasEnqueue::Busy
+    );
+    assert_eq!(
+        d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(&a)).unwrap(),
+        AtlasEnqueue::Unchanged
+    );
     assert_eq!(d.commands_in_flight(), 3);
     d.fail_next_command_buffer();
     d.hold_completion_at(None);
@@ -1005,6 +1014,25 @@ fn atlas_bytes(d: &mut MetalDevice, h: Handle<Texture>, id: u64) -> Vec<u8> {
         }
         assert!(std::time::Instant::now() < deadline);
     }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn failed_dense_atlas_clear_loses_the_generation() {
+    let mut d = device();
+    d.fail_next_command_buffer();
+    assert!(
+        d.create_atlas(
+            Handle::new(1, 1),
+            Size {
+                width: 64,
+                height: 64
+            },
+            0
+        )
+        .is_err()
+    );
+    assert!(d.lost);
 }
 
 #[test]

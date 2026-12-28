@@ -171,6 +171,8 @@ impl FrameScan {
     }
 }
 
+const IN_FLIGHT_LIMIT: usize = 3;
+
 struct InFlight {
     atlas: bool,
     serial: u64,
@@ -1026,7 +1028,7 @@ impl MetalDevice {
                 command_index: 0,
                 reason,
             };
-            if self.flight.len() >= 3 {
+            if self.flight.len() >= IN_FLIGHT_LIMIT {
                 let oldest = &self.flight[0];
                 *inspection = Some(oldest.submission);
                 let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1064,7 +1066,7 @@ impl MetalDevice {
             // The completion event can precede the final command-buffer
             // timestamps. Do not refuse a fourth measured frame in that gap.
             if (self.measure_elapsed || self.completion.is_some())
-                && self.flight.len() >= 3
+                && self.flight.len() >= IN_FLIGHT_LIMIT
                 && let Some(oldest) = self.flight.front()
                 && self.event.signaledValue() >= oldest.serial
                 && oldest.failed().is_none()
@@ -1075,7 +1077,7 @@ impl MetalDevice {
             if self.lost {
                 return Err(fail("device lost; fix: recover and rebuild".into()));
             }
-            if self.flight.len() >= 3 {
+            if self.flight.len() >= IN_FLIGHT_LIMIT {
                 return Err(fail(
                     "completion held at in-flight limit; fix: advance completion".into(),
                 ));
@@ -1325,7 +1327,7 @@ impl MetalDevice {
             self.indirect
                 .recycle(&mut flight.transfers.indirect_scratch);
             flight.transfers.reset();
-            if self.transfers_pool.len() < 3 {
+            if self.transfers_pool.len() < IN_FLIGHT_LIMIT {
                 self.transfers_pool.push(flight.transfers);
             }
         }

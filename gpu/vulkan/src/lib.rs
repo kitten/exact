@@ -771,7 +771,7 @@ impl<M: Mode> GraphicsQueue<M> {
             };
         }
         let (serial, sparse_wait) = match work {
-            encode::Work::Atlas { serial, wait } => (serial, wait),
+            encode::Work::Atlas { serial, wait, .. } => (serial, wait),
             _ => (self.reserve_submission().map_err(unavailable)?, None),
         };
         let mut batch = if self.surfaces.is_empty() && shown {
@@ -828,6 +828,7 @@ impl<M: Mode> GraphicsQueue<M> {
         };
         let recorded = recording.run(
             &encoder.commands,
+            &work,
             frame,
             &resources,
             &mut self.belt,

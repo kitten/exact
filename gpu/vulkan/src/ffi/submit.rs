@@ -10,6 +10,22 @@ impl Context {
         unsafe { self.raw.end_command_buffer(encoder.cmd) }
     }
 
+    /// A vkQueueSubmit signal covers all earlier commands on this queue,
+    /// even with no command buffers in the signaling batch. The sparse bind
+    /// waits on this binary when there is no timeline serial to wait on.
+    pub(crate) fn signal_sparse_prior(&self, prior: &Owned<vk::Semaphore>) -> Result<()> {
+        let info = vk::SubmitInfo::default().signal_semaphores(std::slice::from_ref(&prior.raw));
+        // SAFETY: The previous bind consumed this image's signal before the
+        // upload that waits for that bind. The image owns it through retirement.
+        unsafe {
+            self.raw
+                .queue_submit(self.queue, &[info], vk::Fence::null())?
+        };
+        // Even if binding fails, teardown must account for the queued signal.
+        self.sparse_bind_pending.set(true);
+        Ok(())
+    }
+
     /// Submits the ended encoder. `ERROR_DEVICE_LOST` leaves its work possibly queued; any
     /// other error leaves it unsubmitted.
     pub fn submit(
@@ -37,7 +53,7 @@ impl Context {
             }
             // Atlas updates are internal submissions, never presentations.
             let wait_count = if let Some(ready) = sparse_wait {
-                debug_assert!(count == 0 && has_tl);
+                debug_assert_eq!(count, 0);
                 s_waits[0] = ready;
                 s_stages[0] = vk::PipelineStageFlags::ALL_COMMANDS;
                 1
@@ -161,20 +177,13 @@ impl Context {
         // SAFETY: The serial is in flight on the queue, and completion is awaited on its own object.
         unsafe {
             if self.semaphore == vk::Semaphore::null() {
-                self.raw
-                    .wait_for_fences(&[self.fences[fence_slot(serial)]], true, timeout)
-            } else {
-                self.wait_timeline(serial, timeout)
+                return self
+                    .raw
+                    .wait_for_fences(&[self.fences[fence_slot(serial)]], true, timeout);
             }
-        }
-    }
-
-    fn wait_timeline(&self, serial: u64, timeout: u64) -> Result<()> {
-        let info = vk::SemaphoreWaitInfo::default()
-            .semaphores(std::slice::from_ref(&self.semaphore))
-            .values(std::slice::from_ref(&serial));
-        // SAFETY: The device's selected timeline signals this serial from its queue.
-        unsafe {
+            let info = vk::SemaphoreWaitInfo::default()
+                .semaphores(std::slice::from_ref(&self.semaphore))
+                .values(std::slice::from_ref(&serial));
             if let Some(ext) = &self.extensions.timeline {
                 ext.wait_semaphores(&info, timeout)
             } else {

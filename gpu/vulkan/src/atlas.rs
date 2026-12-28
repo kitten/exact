@@ -72,12 +72,13 @@ impl<M: Mode> GraphicsQueue<M> {
 
     /// Queue residency changes and zero new tiles before subsequent graphics work.
     /// Poll until [Self::has_pending_work] clears to observe completion. A full
-    /// queue can apply backpressure. Devices without timelines wait for binding.
+    /// queue waits for a free slot. This backend never returns `AtlasEnqueue::Busy`.
+    /// Devices without timelines order binding with binary semaphores.
     pub fn enqueue_atlas_tiles(
         &mut self,
         handle: Handle<Texture>,
         update: AtlasUpdate<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<AtlasEnqueue, String> {
         self.settle();
         self.surface_live()?;
         if handle.generation != self.generation() {
@@ -97,33 +98,15 @@ impl<M: Mode> GraphicsQueue<M> {
             .ok_or("texture is not a sparse atlas")?;
         let mut old = sparse.pages.borrow_mut();
         let Some(state) = old.state.plan(update)? else {
-            return Ok(());
+            return Ok(AtlasEnqueue::Unchanged);
         };
 
         let next = old.replace(state);
-        // Internal zero uploads use the same depth aspect, layout tracking and
-        // transfer belt as image copies. Public depth uploads remain invalid.
-        let mut clear = Frame {
+        let clear = next.clear_except(&old, handle.index)?;
+        let empty = Frame {
             commands: vec![],
             bytes: vec![],
         };
-        for &tile in next.state.resident().difference(old.state.resident()) {
-            let rect = next.state.region(tile).unwrap();
-            let pitch = rect.width * 4;
-            let length = pitch
-                .checked_mul(rect.height)
-                .ok_or("depth tile too large")?;
-            clear
-                .bytes
-                .resize(clear.bytes.len().max(length as usize), 0);
-            clear.commands.push(Command::WriteTexture(
-                handle,
-                rect,
-                ByteRange { offset: 0, length },
-                pitch,
-                0,
-            ));
-        }
         let serial = self.reserve_submission()?;
         let result = self
             .cx
@@ -133,9 +116,13 @@ impl<M: Mode> GraphicsQueue<M> {
             // must retire its image, memory and semaphores behind the bind.
             .and_then(|wait| {
                 self.atlas_work(
-                    &clear,
+                    &empty,
                     Objects::default(),
-                    encode::Work::Atlas { serial, wait },
+                    encode::Work::Atlas {
+                        serial,
+                        wait,
+                        clear,
+                    },
                 )
             });
         if let Err(reason) = result {
@@ -145,7 +132,7 @@ impl<M: Mode> GraphicsQueue<M> {
         }
         self.cx.sparse_bind_pending.set(false);
         *old = next;
-        Ok(())
+        Ok(AtlasEnqueue::Queued)
     }
 
     fn atlas_work(

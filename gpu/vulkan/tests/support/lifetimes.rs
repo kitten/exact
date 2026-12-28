@@ -195,15 +195,45 @@ fn sparse_bind_survives_failed_upload_submission() {
                 .is_err()
         );
         assert!(d.loss.is_some() && d.flight.is_empty());
-        // Fence fallback completed the bind on the host. A queued bind
-        // still owns both its memory and the unconsumed binary signal.
-        assert_eq!(
-            d.cx.sparse_bind_pending.get(),
-            d.profile().completion != Path::Legacy
-        );
+        // The bind owns its memory and the unconsumed binary signal.
+        assert!(d.cx.sparse_bind_pending.get());
         let messages = d.close_with_validation_messages().unwrap();
         assert!(messages.is_empty(), "{}", messages.join("\n"));
     }
+}
+
+#[test]
+fn sparse_bridge_reuses_a_binary_without_waiting_on_the_host() {
+    let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
+    let d = VulkanDevice::open(Capabilities::default(), validation, false).unwrap();
+    assert_eq!(d.profile().completion, Path::Legacy);
+    let prior = d.cx.binary().unwrap();
+    let mut pending = Vec::new();
+    d.cx.trace.borrow_mut().faults = vec![(Point::Wait, vk::Result::TIMEOUT, 1)];
+    for serial in 1..=2 {
+        // Without sparse support, let the upload consume the bridge directly.
+        let encoder =
+            d.cx.begin::<presentation_mode::Plain>(&d.command_pools)
+                .unwrap();
+        d.cx.end(&encoder.commands).unwrap();
+        d.cx.signal_sparse_prior(&prior).unwrap();
+        assert!(d.cx.sparse_bind_pending.get());
+        d.cx.submit(
+            &encoder.commands,
+            serial,
+            &present::Presentation::default(),
+            Some(prior.raw),
+        )
+        .unwrap();
+        d.cx.sparse_bind_pending.set(false);
+        pending.push(encoder);
+    }
+    d.cx.trace.borrow_mut().faults.clear();
+    d.cx.wait(2).unwrap();
+    drop(pending);
+    drop(prior);
+    let (_, messages) = teardown(d);
+    assert!(messages.is_empty(), "{}", messages.join("\n"));
 }
 
 #[test]
@@ -215,10 +245,10 @@ fn a_pending_sparse_bind_alone_requires_queue_completion() {
     }
     assert!(d.flight.is_empty() && d.retired.is_empty());
 
-    // Model the state after a sparse fence times out, even on adapters
-    // without sparse images. No frame serial covers the bind.
-    d.cx.sparse_bind_pending.set(true);
-    d.lose("sparse bind timed out".into());
+    // A failed bind leaves the bridge without a covering frame serial.
+    let prior = d.cx.binary().unwrap();
+    d.cx.signal_sparse_prior(&prior).unwrap();
+    d.lose("sparse bind failed".into());
     d.cx.trace.borrow_mut().faults = vec![(Point::Idle, vk::Result::TIMEOUT, 1)];
     let before = counts(&d).1;
     assert_eq!(
@@ -232,6 +262,7 @@ fn a_pending_sparse_bind_alone_requires_queue_completion() {
     d.close_generation(Instant::now() + present::BOUND, generation::Close::Recover)
         .unwrap();
     assert!(!d.cx.sparse_bind_pending.get());
+    drop(prior);
     let (released, messages) = teardown(d);
     assert!(released > before);
     assert!(messages.is_empty(), "{}", messages.join("\n"));
