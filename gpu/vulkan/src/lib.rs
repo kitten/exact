@@ -156,6 +156,7 @@ pub type PacedVulkanDevice = GraphicsQueue<presentation_mode::Paced>;
 pub struct GraphicsQueue<M: Mode> {
     cx: Rc<ffi::Context>,
     command_pools: M::PoolCache,
+    replay_state: ReplayState,
     table: ResourceTable,
     mode: M,
     surfaces: BTreeMap<u32, present::Surface>,
@@ -266,6 +267,7 @@ impl<M: Mode> GraphicsQueue<M> {
             command_pools: Default::default(),
             cx,
             formats,
+            replay_state: ReplayState::default(),
             table: ResourceTable::new(1, requested).with_adapter(adapter),
             mode,
             surfaces: BTreeMap::new(),
@@ -477,6 +479,9 @@ impl<M: Mode> GraphicsQueue<M> {
         };
         let entries = staged.values().map(vertex);
         self.launch.registered(&self.cx, entries, self.cache.loaded);
+        if !staged.is_empty() {
+            self.replay_state.invalidate();
+        }
         self.shaders.extend(staged);
         Ok(())
     }
@@ -604,17 +609,44 @@ impl<M: Mode> GraphicsQueue<M> {
         let frame = frame.into();
         self.heed();
         self.check(&frame)?;
-        CommandTemplate::checked(self, frame, move |device, id, frame| {
-            if let Err(refusal) = device.run(
-                id,
-                frame,
-                Some(device.table.unchanged()),
-                #[cfg(feature = "borrowed-presentation")]
-                None,
-            ) {
-                device.reply(id, ReplyBody::Refused(refusal));
+        CommandTemplate::checked(self, frame, |device, id, frame| {
+            device.submit_prepared(id, frame);
+        })
+    }
+
+    /// Retain validation while leaving the queue free for other submissions.
+    /// Replay on this queue and poll it for commits or refusals.
+    pub fn prepare_detached<'a>(
+        &mut self,
+        frame: impl Into<std::borrow::Cow<'a, Frame>>,
+    ) -> Result<PreparedCommands<'a, Self>, Refusal> {
+        let frame = frame.into();
+        self.heed();
+        self.check(&frame)?;
+        let mut stamp = self.replay_state.stamp(self.generation());
+        PreparedCommands::checked(frame, move |device: &mut Self, id, frame| {
+            device.heed();
+            // Sparse depth residency cannot change acceptance. Preflight
+            // forbids copies into sparse depth and depth uploads are invalid.
+            match stamp.check(&device.replay_state, device.generation(), || {
+                device.check(frame).map(|_| ())
+            }) {
+                Ok(()) => device.submit_prepared(id, frame),
+                Err(refusal) => device.reply(id, ReplyBody::Refused(refusal)),
             }
         })
+    }
+
+    fn submit_prepared(&mut self, id: SubmissionId, frame: &Frame) {
+        if let Err(refusal) = self.run(
+            id,
+            frame,
+            Some(self.table.unchanged()),
+            #[cfg(feature = "borrowed-presentation")]
+            None,
+        ) {
+            self.reply(id, ReplyBody::Refused(refusal));
+        }
     }
     fn check(&self, frame: &Frame) -> Result<ResourceChanges, Refusal> {
         self.surface_live().map_err(|reason| Refusal {
@@ -1018,6 +1050,7 @@ impl<M: Mode> GraphicsQueue<M> {
         for c in &frame.commands {
             match c {
                 Command::Destroy(kind, h) => {
+                    self.replay_state.invalidate();
                     let object = self
                         .objects
                         .remove(&(*kind as u32, h.index))

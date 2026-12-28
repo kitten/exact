@@ -27,6 +27,7 @@ pub use host::HostLayer;
 mod indirect;
 pub use indirect::CountedDrawPath;
 mod planner;
+mod prepared;
 mod submission;
 pub use submission::MetalSubmission;
 mod mesh;
@@ -195,6 +196,7 @@ pub struct MetalDevice {
     /// What a pipeline without depth sets: compare always, no writes. An
     /// encoder takes no nil state (Metal's API validation refuses it).
     no_depth: Obj<dyn MTLDepthStencilState>,
+    replay_state: ReplayState,
     table: ResourceTable,
     resources: Map,
     /// Memory for textures that a frame is yet to create, by their handles.
@@ -322,6 +324,7 @@ impl MetalDevice {
                 event,
                 zeros,
                 no_depth,
+                replay_state: ReplayState::default(),
                 table,
                 max_buffer,
                 max_dimension,
@@ -449,6 +452,9 @@ impl MetalDevice {
             }
             Ok(registered)
         })??;
+        if !registered.is_empty() {
+            self.replay_state.invalidate();
+        }
         for (v, l) in registered {
             let seal = v.manifest_sha256;
             let previous = self
@@ -621,6 +627,7 @@ impl MetalDevice {
         self.feedback.has_pending_submission(id)
     }
     pub(crate) fn set_initial_generation(&mut self, generation: u32) {
+        self.replay_state.invalidate();
         self.table.reset(generation);
     }
     /// Bypasses the indexed-indirect bounds clamp compute pass (W1 seeded test hook).
@@ -705,32 +712,6 @@ impl MetalDevice {
             *self = next;
             Ok(())
         })?
-    }
-    /// Validate once and reuse the frame scan while the resource set is fixed.
-    /// Pass `&frame` to retain the recording after the template is dropped.
-    /// Each call rechecks its handles against the current device generation.
-    pub fn prepare<'a>(
-        &'a mut self,
-        frame: impl Into<std::borrow::Cow<'a, Frame>>,
-    ) -> Result<CommandTemplate<'a, Self>, Refusal> {
-        let frame = frame.into();
-        let (_, _, _, scan) = self.check(&frame)?;
-        CommandTemplate::checked(self, frame, move |device, id, frame| {
-            let result = if device.lost {
-                Err(Refusal {
-                    command_index: 0,
-                    reason: "device lost; fix: recover and rebuild resources".into(),
-                })
-            } else {
-                Ok((
-                    device.table.unchanged(),
-                    BTreeMap::new(),
-                    BTreeMap::new(),
-                    scan.clone(),
-                ))
-            };
-            device.submit_checked(id, frame, result);
-        })
     }
     fn submit_checked(
         &mut self,
@@ -1173,6 +1154,7 @@ impl MetalDevice {
             }
         }
         if scan.has_destroy {
+            self.replay_state.invalidate();
             for c in &frame.commands {
                 if let Command::Destroy(k, h) = c
                     && let Some(obj) = self.resources.remove(&(*k as u32, h.index))
