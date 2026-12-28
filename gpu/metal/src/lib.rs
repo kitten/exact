@@ -172,6 +172,7 @@ impl FrameScan {
 }
 
 struct InFlight {
+    atlas: bool,
     serial: u64,
     submission: SubmissionId,
     cmd: Obj<dyn MTLCommandBuffer>,
@@ -1088,6 +1089,10 @@ impl MetalDevice {
                 .commandBuffer()
                 .ok_or_else(|| fail("Metal command buffer allocation failed".into()))?;
             self.count.command_buffers_created(1);
+            // Sparse mapping changes do not participate in automatic hazard tracking.
+            if self.flight.back().is_some_and(|f| f.atlas) {
+                cmd.encodeWaitForEvent_value(ProtocolObject::from_ref(&*self.event), self.serial);
+            }
             let mut transfers = self.transfers_pool.pop().unwrap_or_default();
             let pass_total = scan.pass_count + scan.extra_passes.len();
             if pass_total > 0
@@ -1130,6 +1135,7 @@ impl MetalDevice {
             self.serial = serial;
             self.belt.submitted(&mut transfers);
             self.flight.push_back(InFlight {
+                atlas: false,
                 serial,
                 submission: id,
                 cmd,
@@ -1296,7 +1302,7 @@ impl MetalDevice {
                 snap.finish();
             }
             let mut flight = self.flight.pop_front().unwrap();
-            if measuring {
+            if measuring && !flight.atlas {
                 self.record(&flight);
             }
             if let (Some(ts), Some(sub)) =

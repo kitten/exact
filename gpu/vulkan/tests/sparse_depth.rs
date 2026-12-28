@@ -105,8 +105,9 @@ fn depth_tile_geometry_needs_one_nonempty_depth_aspect() {
 #[test]
 #[ignore = "requires a Vulkan adapter"]
 fn bind_swap_and_evict_depth_pages() {
-    use exact_gpu_device::{AtlasUpdate, Capabilities, Handle};
+    use exact_gpu_device::{AtlasUpdate, Capabilities, Device, Handle};
     use exact_gpu_vulkan::VulkanDevice;
+    use std::time::{Duration, Instant};
     let mut device = if std::env::var_os("EXACT_VULKAN_VALIDATION").is_some() {
         VulkanDevice::with_validation(Capabilities::default())
     } else {
@@ -131,10 +132,16 @@ fn bind_swap_and_evict_depth_pages() {
         return;
     }
     let [a, b] = [0, 1].map(|x| AtlasTile { x, y: 0 });
+    device
+        .enqueue_atlas_tiles(handle, AtlasUpdate::Replace(&[a]))
+        .unwrap();
+    assert!(device.has_pending_work());
+    // The unchanged synchronous update still retires the queued upload.
     device.set_atlas_tiles(handle, &[a]).unwrap();
-    for (from, to) in [(a, b), (b, a)] {
+    assert!(!device.has_pending_work());
+    for (from, to) in [(a, b), (b, a)].into_iter().cycle().take(8) {
         device
-            .update_atlas_tiles(
+            .enqueue_atlas_tiles(
                 handle,
                 AtlasUpdate::Delta {
                     remove: &[from],
@@ -143,7 +150,25 @@ fn bind_swap_and_evict_depth_pages() {
             )
             .unwrap();
     }
-    device.set_atlas_tiles(handle, &[]).unwrap();
-    assert!(device.take_validation_messages().is_empty());
+    device
+        .enqueue_atlas_tiles(handle, AtlasUpdate::Replace(&[]))
+        .unwrap();
+    assert!(device.has_pending_work(), "eviction must retain its bind");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while device.has_pending_work() {
+        assert!(device.poll().is_empty(), "atlas work is internal");
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    device
+        .update_atlas_tiles(handle, AtlasUpdate::Replace(&[b]))
+        .unwrap();
+    assert!(!device.has_pending_work());
+    // Drop while the final eviction is still tracked.
+    device
+        .enqueue_atlas_tiles(handle, AtlasUpdate::Replace(&[]))
+        .unwrap();
+    let messages = device.close_with_validation_messages().unwrap();
+    assert!(messages.is_empty(), "{}", messages.join("\n"));
     eprintln!("sparse depth swap completed");
 }
