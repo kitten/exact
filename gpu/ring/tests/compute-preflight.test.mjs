@@ -435,3 +435,19 @@ test('BC4 and BC5 use one compressed block for a four by four mip', async () => 
     } finally { device.free(); }
   }
 });
+
+test('volume and array bindings keep their WebGPU dimensions', async () => {
+  const gpu = makeComputeGpu();
+  const device = new RingDevice(gpu.raw);
+  try {
+    const kinds = ['Texture3d', 'Texture3dUnfilterable', 'StorageTexture3dWriteR32Float', 'StorageTextureArrayWriteRgba8Unorm'];
+    const entries = kinds.map((name, binding) => ({ binding, visibility: { name: 'Compute' }, kind: { name } }));
+    device.submit_bytes(1n, encodeFrame({ commands: [
+      { name: 'CreateBindGroupLayout', handle: h(1), entries },
+    ], bytes: new Uint8Array() }));
+    const replies = await drain(device);
+    assert(replies.some(r => r.body.name === 'Committed'), show(replies));
+    assert.deepEqual(gpu.layouts[0].entries.map(e => (e.texture ?? e.storageTexture).viewDimension),
+      ['3d', '3d', '3d', '2d-array']);
+  } finally { device.free(); }
+});

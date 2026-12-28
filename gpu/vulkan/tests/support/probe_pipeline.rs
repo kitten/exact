@@ -100,6 +100,7 @@ impl GroupLayout {
         });
         Ok(Self {
             raw: cx.set_layout(&info)?,
+            storage: None,
             entries: entries.iter().map(|e| (e.binding, e.clone())).collect(),
         })
     }

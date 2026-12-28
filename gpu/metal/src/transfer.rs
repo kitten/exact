@@ -2,7 +2,9 @@ use super::*;
 const CHUNK: usize = 1 << 20;
 const RUN: usize = 2 * CHUNK;
 
-/// Completed chunks are budgeted by the last accepted upload shape, not by age.
+/// Each size has a ring of persistently mapped pages. Encoding borrows the
+/// oldest completed pages. Only submission advances the head, and completion
+/// puts the pages back at the tail. The last accepted frame sets the budget.
 #[derive(Default)]
 pub(super) struct Belt {
     standard: Bucket,
@@ -11,7 +13,7 @@ pub(super) struct Belt {
 
 #[derive(Default)]
 struct Bucket {
-    free: Vec<Chunk>,
+    free: std::collections::VecDeque<Chunk>,
     quota: usize,
 }
 
@@ -53,14 +55,14 @@ impl Belt {
         {
             if used != 0 {
                 let bucket = self.bucket_mut(size).expect("borrowed bucket");
-                bucket.free.truncate(bucket.free.len() - used);
+                bucket.free.drain(..used);
             }
         }
         for chunk in &transfers.chunks {
-            if chunk.requested == CHUNK {
+            if chunk.len() == CHUNK {
                 self.standard.quota += 3;
             } else {
-                self.large.entry(chunk.requested).or_default().quota += 3;
+                self.large.entry(chunk.len()).or_default().quota += 3;
             }
         }
         self.standard.free.truncate(self.standard.quota);
@@ -78,23 +80,19 @@ impl Belt {
             .free
             .iter()
             .chain(self.large.values().flat_map(|b| &b.free));
-        chunks.map(|c| crate::memory::size(&*c.buffer)).sum()
+        chunks.map(|c| crate::memory::size(&**c.buffer())).sum()
     }
     pub fn recycle(&mut self, chunks: &mut Vec<Chunk>) {
         for chunk in chunks.drain(..) {
-            if let Some(bucket) = self.bucket_mut(chunk.requested)
+            if let Some(bucket) = self.bucket_mut(chunk.len())
                 && bucket.free.len() < bucket.quota
             {
-                bucket.free.push(chunk);
+                bucket.free.push_back(chunk);
             }
         }
     }
 }
-#[derive(Clone)]
-pub(super) struct Chunk {
-    buffer: Obj<dyn MTLBuffer>,
-    requested: usize,
-}
+use ffi::Upload as Chunk;
 pub(super) struct Readback {
     pub buffer: Obj<dyn MTLBuffer>,
     pub width: u32,
@@ -177,7 +175,10 @@ impl PresentSnapshotReadback {
 
 #[derive(Default)]
 pub(super) struct Transfers {
-    pub auxiliary: Vec<Obj<dyn MTLCommandBuffer>>,
+    pub auxiliary_passes: u32,
+    pub indexed_indirect_draws: u32,
+    pub clamp_dispatches: u32,
+    pub auxiliary: Option<Obj<dyn MTLCommandBuffer>>,
     pub chunks: Vec<Chunk>,
     cursor: usize,
     borrowed_chunk: usize,
@@ -256,13 +257,17 @@ impl Transfers {
     /// The upload chunks, indirect scratch buffers, and readback buffers this submission holds.
     #[cfg(debug_assertions)]
     pub fn held_bytes(&self) -> u64 {
-        let chunks = self.chunks.iter().map(|c| &c.buffer);
+        let chunks = self.chunks.iter().map(Chunk::buffer);
         let buffers = chunks
             .chain(self.indirect_scratch.iter())
             .chain(self.reads.iter().map(|r| r.buffer()));
         buffers.map(|b| crate::memory::size(&**b)).sum()
     }
     pub fn reset(&mut self) {
+        self.auxiliary = None;
+        self.auxiliary_passes = 0;
+        self.indexed_indirect_draws = 0;
+        self.clamp_dispatches = 0;
         reset_vec(&mut self.chunks, 8, 4);
         self.cursor = 0;
         self.borrowed_chunk = 0;
@@ -289,7 +294,7 @@ impl Transfers {
         let requested = CHUNK.max(len);
         let start = self.cursor.next_multiple_of(alignment);
         if let Some(b) = self.chunks.last()
-            && start + len <= b.buffer.length()
+            && start + len <= b.len()
         {
             self.cursor = start + len;
             return Ok((self.chunks.len() - 1, start));
@@ -307,18 +312,15 @@ impl Transfers {
             &mut self.borrowed_large.last_mut().unwrap().1
         };
         let buf = belt.bucket(requested).and_then(|bucket| {
-            let at = bucket.free.len().checked_sub(*used + 1)?;
+            let chunk = bucket.free.get(*used)?;
             *used += 1;
-            Some(bucket.free[at].clone())
+            Some(chunk.clone())
         });
         let buf = match buf {
             Some(buf) => buf,
             None => {
                 count.staging_allocations(1);
-                Chunk {
-                    buffer: shared(raw, requested)?,
-                    requested,
-                }
+                Chunk::new(shared(raw, requested)?)?
             }
         };
         self.cursor = len;
@@ -356,35 +358,22 @@ impl Transfers {
         let mut first_surface = None;
         let mut extra_surfaces = Vec::new();
         let mut picture = None;
-        // Join each independent pass at the first use of its output textures.
-        let mut pending: Vec<(Vec<u32>, Obj<dyn MTLEvent>)> = Vec::new();
+        // Remaining command count at each join, independent of encoder batching.
+        let mut pending: Vec<(usize, Obj<dyn MTLEvent>)> = Vec::new();
         let mut iter = frame.commands.iter();
         while let Some(c) = iter.next() {
             let r = Resources {
                 live: &device.resources,
                 staged,
             };
-            pending.retain(|(outputs, event)| {
-                let touches = match c {
-                    Command::BeginRenderPass(p) => {
-                        p.reads.iter().any(|t| outputs.contains(&t.index))
-                    }
-                    Command::BeginComputePass(p) => p
-                        .reads
-                        .iter()
-                        .chain(&p.writes)
-                        .any(|v| outputs.contains(&r.view_data(v.index).texture)),
-                    Command::CopyTexture { source, target, .. } => {
-                        outputs.contains(&source.index) || outputs.contains(&target.index)
-                    }
-                    Command::ReadTexture { texture, .. } => outputs.contains(&texture.index),
-                    _ => false,
-                };
-                if touches {
+            pending.retain(|(join, event)| {
+                if iter.len() < *join {
                     blit.end();
                     scope.cmd.encodeWaitForEvent_value(event, 2);
+                    false
+                } else {
+                    true
                 }
-                !touches
             });
             match c {
                 Command::BeginRenderPass(pass) => {
@@ -417,6 +406,7 @@ impl Transfers {
                         .position(|c| matches!(c, Command::EndRenderPass))
                         .expect("validated pass");
                     let commands = &commands[..end];
+                    let lists = indirect::prepare_counted(device, scope, commands, staged)?;
                     let clamped_spec =
                         indirect::prepare_pass(device, self, scope, commands, staged)?;
                     let no_depth =
@@ -444,6 +434,8 @@ impl Transfers {
                             no_depth,
                             sample,
                             indirect: clamped,
+                            tiles: !device.tile_programs.is_empty(),
+                            lists: &lists,
                         },
                         &mut device.count,
                     )?;
@@ -490,39 +482,56 @@ impl Transfers {
                         .position(|c| matches!(c, Command::EndComputePass))
                         .expect("validated compute pass");
                     let commands = &commands[..end];
+                    let timed = self.timestamps.is_some();
                     let sample = self
                         .timestamps
                         .as_mut()
                         .and_then(|sub| sub.attach_pass(pass.pass));
-                    let split = matches!(commands.first(), Some(Command::SetComputePipeline(h))
-                        if device.auxiliary_entries.contains(&r.compute_pipeline(h.index).slots.entry_wgsl.as_str()));
-                    let auxiliary = device
-                        .auxiliary_queue
-                        .as_ref()
-                        .filter(|_| split)
-                        .and_then(|q| q.commandBuffer().zip(device.raw.newEvent()));
-                    if let Some((cmd, event)) = auxiliary {
-                        device.count.command_buffers_created(1);
+                    let following = &iter.as_slice()[end + 1..];
+                    let auxiliary = device.auxiliary_queue.as_ref().and_then(|queue| {
+                        let select = device.async_compute?;
+                        if !planner::eligible(commands, &r, select) {
+                            return None;
+                        }
+                        let overlap = planner::overlap(c, commands, following, &r);
+                        if overlap == 0 {
+                            return None;
+                        }
+                        let event = device.raw.newEvent()?;
+                        if self.auxiliary.is_none() {
+                            self.auxiliary = Some(queue.commandBuffer()?);
+                            device.count.command_buffers_created(1);
+                        }
+                        Some((self.auxiliary.as_ref()?, event, following.len() - overlap))
+                    });
+                    if let Some((cmd, event, join)) = auxiliary {
                         scope.cmd.encodeSignalEvent_value(&event, 1);
                         cmd.encodeWaitForEvent_value(&event, 1);
                         let side = ffi::EncoderScope {
-                            cmd: &cmd,
+                            cmd,
                             cleanup: scope.cleanup,
                         };
                         compute::compute(&side, commands, &r, sample, &mut device.count)?;
                         cmd.encodeSignalEvent_value(&event, 2);
                         device.count.events_signaled(2);
-                        let outputs = pass
-                            .writes
-                            .iter()
-                            .map(|v| r.view_data(v.index).texture)
-                            .collect();
-                        pending.push((outputs, event));
-                        self.auxiliary.push(cmd);
+                        self.auxiliary_passes += 1;
+                        pending.push((join, event));
+                        iter.nth(end);
                     } else {
-                        compute::compute(scope, commands, &r, sample, &mut device.count)?;
+                        let end = if !timed && discarded.is_empty() && pending.is_empty() {
+                            planner::batch_end(iter.as_slice(), end, &r, device.async_compute)
+                        } else {
+                            end
+                        };
+                        compute::compute(
+                            scope,
+                            &iter.as_slice()[..end],
+                            &r,
+                            sample,
+                            &mut device.count,
+                        )?;
+                        iter.nth(end);
                     }
-                    iter.nth(end);
                 }
                 Command::CreateTexture(h, _) | Command::CreateMipTexture(h, _, _) => {
                     let t = r.texture(h.index);
@@ -556,8 +565,9 @@ impl Transfers {
                             run.len(),
                             4,
                         )?;
-                        let src = &*self.chunks[chunk].buffer;
-                        ffi::write(src, start, run)?;
+                        let page = &self.chunks[chunk];
+                        page.write(start, run);
+                        let src = &**page.buffer();
                         ffi::copy_buffer(
                             blit.get(&mut device.count)?,
                             src,
@@ -594,16 +604,16 @@ impl Transfers {
                             pitch * count,
                             256,
                         )?;
-                        let buffer = &*self.chunks[chunk].buffer;
-                        ffi::write_rows(
-                            buffer,
+                        let page = &self.chunks[chunk];
+                        page.write_rows(
                             offset,
                             pitch,
                             &data[first * src_pitch..],
                             src_pitch,
                             row,
                             count,
-                        )?;
+                        );
+                        let buffer = &**page.buffer();
                         let y_off = (first * bh as usize) as u32;
                         let h_px = (rect.height - y_off).min((count * bh as usize) as u32);
                         ffi::TextureCopy {
@@ -1147,7 +1157,7 @@ fn clear_texture_mip(
     let pitch = (t.desc.format.row_bytes(width) as usize).next_multiple_of(256);
     let block_rows = t.desc.format.block_rows(height) as usize;
     let rows = (zeros.length() / pitch).max(1);
-    for layer in 0..t.desc.layers.max(1) {
+    for layer in 0..t.desc.slices(level) {
         for first in (0..block_rows).step_by(rows) {
             let count = rows.min(block_rows - first);
             let y = (first * bh as usize) as u32;
