@@ -40,6 +40,7 @@ pub(super) enum Object {
     Texture(TextureData),
     View(ViewData),
     Shader(ShaderKey),
+    DynamicLayout(Box<[u32]>),
     Group(GroupEntries),
     Pipeline(Box<Pipeline>),
     ComputePipeline(Box<ComputeState>),
@@ -59,10 +60,52 @@ pub(super) struct TextureData {
     pub desc: TextureDesc,
     pub levels: u32,
 }
+pub(super) struct BufferOffset {
+    base: usize,
+    dynamic: Option<usize>,
+}
+
+impl BufferOffset {
+    pub fn resolve(&self, offsets: &[u32]) -> usize {
+        // Ordinary binds use the base even for a dynamic layout.
+        match self.dynamic {
+            Some(i) if !offsets.is_empty() => self.base + offsets[i] as usize,
+            _ => self.base,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct GroupSlot<'a> {
+    id: Option<u32>,
+    pub entries: &'a [(u32, Bound)],
+    pub offsets: &'a [u32],
+}
+
+impl<'a> GroupSlot<'a> {
+    pub fn set(
+        &mut self,
+        r: &'a Resources<'_>,
+        id: u32,
+        offsets: &'a [u32],
+        count: &mut MetalCounters,
+    ) -> bool {
+        if self.id != Some(id) {
+            count.bind_group_lookups(1);
+            self.entries = r.group(id);
+            self.id = Some(id);
+        } else if self.offsets == offsets {
+            return false;
+        }
+        self.offsets = offsets;
+        true
+    }
+}
+
 pub(super) enum Bound {
-    Buffer(Obj<dyn MTLBuffer>, usize, u64),
+    Buffer(Obj<dyn MTLBuffer>, BufferOffset, u64),
     Texture(Obj<dyn MTLTexture>),
-    Heap([Obj<dyn MTLTexture>; 4], [MTLResourceID; 4]),
+    Heap(Box<[Obj<dyn MTLTexture>]>, Box<[MTLResourceID]>),
     Sampler(Obj<dyn MTLSamplerState>),
 }
 pub(super) struct Pipeline {
@@ -357,17 +400,35 @@ impl MetalDevice {
                     )
                 }
                 Command::CreateBakedShaderModule(_, key, _) => Object::Shader(*key),
-                Command::CreateBindGroup(_, _, entries) => {
+                Command::CreateDynamicBindGroupLayout(_, _, bindings) => {
+                    Object::DynamicLayout(bindings.clone().into_boxed_slice())
+                }
+                Command::CreateBindGroup(_, layout, entries) => {
+                    let key = (Kind::BindGroupLayout as u32, layout.index);
+                    let dynamic = match r.staged.get(&key).or_else(|| r.live.get(&key)) {
+                        Some(Object::DynamicLayout(bindings)) => &bindings[..],
+                        _ => &[],
+                    };
                     let mut list: Vec<(u32, Bound)> = entries
                         .iter()
                         .map(|b| {
                             let resource = match b.resource {
                                 BindingResource::Buffer(h, off, size) => {
-                                    Bound::Buffer(r.buffer(h.index).clone(), off as usize, size)
+                                    let offset = BufferOffset {
+                                        base: off as usize,
+                                        dynamic: dynamic.binary_search(&b.binding).ok(),
+                                    };
+                                    Bound::Buffer(r.buffer(h.index).clone(), offset, size)
                                 }
-                                BindingResource::TextureHeap(views) => {
-                                    let textures = views.map(|h| r.view(h.index).clone());
-                                    let ids = textures.each_ref().map(|t| t.gpuResourceID());
+                                BindingResource::TextureHeap(_)
+                                | BindingResource::TextureHeap8(_) => {
+                                    let textures: Box<[_]> = b
+                                        .resource
+                                        .sampled_views()
+                                        .iter()
+                                        .map(|h| r.view(h.index).clone())
+                                        .collect();
+                                    let ids = textures.iter().map(|t| t.gpuResourceID()).collect();
                                     Bound::Heap(textures, ids)
                                 }
                                 BindingResource::Texture(h) => {

@@ -17,6 +17,40 @@ fn run(@builtin(local_invocation_index) i: u32) {
 }"#
 }
 
+fn wide_source() -> &'static str {
+    r#"enable wgpu_binding_array;
+@group(0) @binding(7) var heap: binding_array<texture_2d_array<f32>, 8>;
+@group(0) @binding(1) var filtering: sampler;
+@group(0) @binding(0) var<storage,read_write> result: array<u32>;
+@compute @workgroup_size(10)
+fn run(@builtin(local_invocation_index) i: u32) {
+    let index = select(i, 0xffffffffu, i == 9u);
+    if index >= 8u { result[i] = 0u; return; }
+    let a = textureLoad(heap[index], vec2i(0), 0, 0);
+    let b = textureSampleLevel(heap[index], filtering, vec2f(0.5), 0, 0.0);
+    result[i] = u32(round(a.r * 255.0)) + 256u * u32(round(b.r * 255.0));
+}"#
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn eight_views_share_one_argument_buffer() {
+    let metal = translate_metal(wide_source(), &[]).unwrap();
+    let bindings = &metal.reflection.entries[0].bindings;
+    assert_eq!(bindings.len(), 3);
+    assert_eq!(
+        bindings.iter().find(|b| b.binding == 7).unwrap().kind,
+        BindingKind::TextureHeap8
+    );
+    let slot = metal.stages[0]
+        .bindings
+        .iter()
+        .find(|b| b.binding == 7)
+        .unwrap();
+    assert_eq!(slot.binding_array_size, Some(8));
+    assert!(slot.buffer.is_some());
+}
+
 #[test]
 fn heap_order_matches_host_and_shader() {
     assert!(TextureHeap::new(0, []).is_err());
@@ -45,7 +79,7 @@ fn heap_order_matches_host_and_shader() {
             && b.binding_array_size == Some(4)
             && b.buffer.is_some()));
     }
-    let wrong_width = source().replace("texture_2d_array<f32>, 4>", "texture_2d_array<f32>, 8>");
+    let wrong_width = source().replace("texture_2d_array<f32>, 4>", "texture_2d_array<f32>, 6>");
     assert!(translate_metal(&wrong_width, &[]).is_err());
 }
 
@@ -56,12 +90,17 @@ fn vulkan_matches_metal() {
         std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()),
     )
     .unwrap();
-    let vk = bake_vulkan(&source(), &[&[]], &validator).unwrap();
-    vk.verify().unwrap();
-    assert_eq!(
-        vk.reflection,
-        translate_metal(&source(), &[]).unwrap().reflection
-    );
+    for shader in [source().as_str(), wide_source()] {
+        let vk = bake_vulkan(shader, &[&[]], &validator).unwrap();
+        vk.verify().unwrap();
+        let bytes = exact_gpu_manifest::encode_vulkan_manifest(std::slice::from_ref(&vk)).unwrap();
+        let decoded = exact_gpu_manifest::decode_vulkan_manifest(&bytes).unwrap();
+        assert_eq!(decoded[0].reflection, vk.reflection);
+        assert_eq!(
+            vk.reflection,
+            translate_metal(shader, &[]).unwrap().reflection
+        );
+    }
 }
 
 #[test]
@@ -92,10 +131,14 @@ fn multiple_heaps_share_one_shader() {
     ignore = "requires Vulkan and SPIRV-Tools 2025.1"
 )]
 fn lanes_load_and_sample_across_heaps() {
+    check_lanes(source(), false);
+    check_lanes(wide_source().to_owned(), true);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn check_lanes(source: String, wide: bool) {
     use Command::*;
     use std::time::{Duration, Instant};
-    let source = source();
-    let table = TextureHeap::new(0, [7, 2]).unwrap();
     #[cfg(target_os = "macos")]
     let mut device = exact_gpu_metal::MetalDevice::new(Capabilities::default()).unwrap();
     #[cfg(not(target_os = "macos"))]
@@ -104,17 +147,20 @@ fn lanes_load_and_sample_across_heaps() {
         return;
     }
     #[cfg(target_os = "macos")]
-    device
-        .register_shaders(vec![
-            exact_gpu_bake::bake_metal(
-                &source,
-                &[],
-                exact_gpu_metal::target(),
-                exact_gpu_manifest::MetalMathMode::DefaultFast,
-            )
-            .unwrap(),
-        ])
+    {
+        use exact_gpu_manifest::{MetalMathMode, decode_metal_manifest, encode_metal_manifest};
+        let shader = exact_gpu_bake::bake_metal(
+            &source,
+            &[],
+            exact_gpu_metal::target(),
+            MetalMathMode::DefaultFast,
+        )
         .unwrap();
+        let bytes = encode_metal_manifest(&[shader]).unwrap();
+        device
+            .register_shaders(decode_metal_manifest(&bytes).unwrap())
+            .unwrap();
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let validator = SpirvValidator::open(
@@ -167,8 +213,25 @@ fn lanes_load_and_sample_across_heaps() {
             CreateTextureView(*view, tex),
         ]);
     }
-    let mut layouts = table.layout(Stages::Compute).to_vec();
-    let mut entries = table.bindings(views).to_vec();
+    let (mut layouts, mut entries) = if wide {
+        (
+            vec![BindingLayout {
+                binding: 7,
+                kind: BindingKind::TextureHeap8,
+                visibility: Stages::Compute,
+            }],
+            vec![Binding {
+                binding: 7,
+                resource: BindingResource::TextureHeap8(views.as_flattened().try_into().unwrap()),
+            }],
+        )
+    } else {
+        let table = TextureHeap::new(0, [7, 2]).unwrap();
+        (
+            table.layout(Stages::Compute).to_vec(),
+            table.bindings(views).to_vec(),
+        )
+    };
     layouts.push(BindingLayout {
         binding: 0,
         kind: BindingKind::StorageReadWrite,
@@ -246,18 +309,20 @@ fn lanes_load_and_sample_across_heaps() {
             into: 0,
         },
     ]);
+    assert_eq!(decode(&encode(&frame)).unwrap(), frame);
     device.submit(SubmissionId(1), &frame);
 
     let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
+    let (mut committed, mut read) = (false, false);
+    while !committed || !read {
         for reply in device.poll() {
             match reply.body {
-                ReplyBody::Committed => (),
+                ReplyBody::Committed => committed = true,
                 ReplyBody::BufferReadback { bytes, .. } => {
                     let expected =
                         [1u32, 2, 3, 4, 5, 6, 7, 8, 0, 0].map(|v| (v * 257).to_le_bytes());
                     assert_eq!(bytes.as_slice(), expected.as_flattened());
-                    return;
+                    read = true;
                 }
                 other => panic!("{other:?}"),
             }

@@ -55,19 +55,43 @@ impl WgpuDevice {
         let max_bytes = limits.max_buffer_size;
         let mut textures = BTreeMap::new();
         for (index, c) in frame.commands.iter().enumerate() {
+            // Both layout commands have the same format and heap restrictions.
+            let layout = match c {
+                Command::CreateBindGroupLayout(_, entries) => Some(entries),
+                #[cfg(not(target_arch = "wasm32"))]
+                Command::CreateDynamicBindGroupLayout(_, entries, _) => Some(entries),
+                _ => None,
+            };
+            if let Some(entries) = layout {
+                for entry in entries {
+                    let kind = entry.kind;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if kind == BindingKind::StorageTextureAtomicR64Uint {
+                        return Err(Refusal {
+                            command_index: index as u32,
+                            reason: "64-bit image atomics require Vulkan".into(),
+                        });
+                    }
+                    if kind.texture_heap_width().is_some() {
+                        return Err(Refusal {
+                            command_index: index as u32,
+                            reason: "texture heaps require native Metal or Vulkan".into(),
+                        });
+                    }
+                    if kind
+                        .storage_format()
+                        .is_some_and(|f| !self.supports_storage_write(f))
+                    {
+                        return Err(Refusal { command_index: index as u32, reason: "unsupported storage layout; fix: choose a writable format for this device".into() });
+                    }
+                }
+            }
             let refused = match c {
                 #[cfg(not(target_arch="wasm32"))]
                 Command::CreateTexture(_,d) | Command::CreateMipTexture(_,d,_) if d.format.is_atomic_image() => Some("R64Uint requires Vulkan".into()),
-                #[cfg(not(target_arch="wasm32"))]
-                Command::CreateBindGroupLayout(_,entries) if entries.iter().any(|b|b.kind==BindingKind::StorageTextureAtomicR64Uint) => Some("64-bit image atomics require Vulkan".into()),
                 Command::CreateTexture(_,d) | Command::CreateMipTexture(_,d,_)
                     if d.usage.contains(TextureUsage::STORAGE_BINDING) && !self.supports_storage_write(d.format) =>
                     Some(format!("unsupported storage format {:?}; fix: choose a writable format for this device", d.format)),
-                Command::CreateBindGroupLayout(_, entries) if entries.iter().any(|b|
-                    b.kind.storage_format().is_some_and(|f| !self.supports_storage_write(f))) =>
-                    Some("unsupported storage layout; fix: choose a writable format for this device".into()),
-                Command::CreateBindGroupLayout(_, entries) if entries.iter().any(|b| b.kind == BindingKind::TextureHeap) =>
-                    Some("texture heaps require native Metal or Vulkan".into()),
                 // Native storage grants enable adapter-specific format features globally.
                 // Keep color attachments within the browser contract.
                 Command::CreateRenderPipeline(_, d) if d.targets.iter().any(|t|

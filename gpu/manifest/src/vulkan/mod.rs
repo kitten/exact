@@ -29,6 +29,17 @@ pub fn spirv_uses_image_atomic64(words: &[u32]) -> bool {
     uses_capability(words, |c| *c == 5016)
 }
 
+/// SPIR-V StorageImageExtendedFormats.
+pub fn spirv_uses_extended_storage_formats(words: &[u32]) -> bool {
+    uses_capability(words, |c| *c == 49)
+}
+
+/// SampledImageArrayDynamicIndexing or SampledImageArrayNonUniformIndexing.
+/// ShaderNonUniform alone does not identify the descriptor type being indexed.
+pub fn spirv_uses_sampled_image_indexing(words: &[u32]) -> bool {
+    uses_capability(words, |c| matches!(*c, 29 | 5307))
+}
+
 pub fn spirv_uses_subgroups(words: &[u32]) -> bool {
     uses_capability(words, |c| SUBGROUP_CAPABILITIES.contains(c))
 }

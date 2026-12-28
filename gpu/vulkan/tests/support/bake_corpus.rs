@@ -209,6 +209,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+@group(1) @binding(0) var other_mip: texture_storage_2d<r32float, write>;
+
+@compute @workgroup_size(1)
+fn write_pair() {
+    textureStore(dst_mip, vec2i(0, 0), vec4f(1.0));
+    textureStore(other_mip, vec2i(1, 0), vec4f(2.0));
+}
+
 @compute @workgroup_size(1, 1, 1)
 fn read_mip1(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x == 0u) {

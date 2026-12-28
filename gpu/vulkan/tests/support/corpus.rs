@@ -5,11 +5,12 @@ use exact_gpu_wgpu::{WgpuDevice, WgpuShaderSource};
 use std::time::{Duration, Instant};
 #[path = "../../../measurements/canvas.rs"]
 mod canvas;
+#[path = "compute_sets.rs"]
+mod compute_sets;
 #[path = "../../../../game/tools/gpu-census/fixtures/drift-vulkan.rs"]
 mod drift_vulkan;
 #[path = "../../../painter/tests/support/scenes.rs"]
 mod scenes;
-
 include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 
 pub(super) fn reseal(mut entries: Vec<BakedVulkanShader>) -> Vec<u8> {

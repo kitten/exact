@@ -499,7 +499,7 @@ impl MetalDevice {
         }
         self.table.detach(surface);
     }
-    /// Whether four sampled array views can share a native argument buffer.
+    /// Whether four or eight sampled array views can share a native argument buffer.
     pub fn supports_texture_heap(&self) -> bool {
         self.raw.argumentBuffersSupport() == MTLArgumentBuffersTier::Tier2
     }
@@ -838,6 +838,7 @@ impl MetalDevice {
                     scan.has_create = true;
                 }
                 Command::CreateBindGroupLayout(_, entries)
+                | Command::CreateDynamicBindGroupLayout(_, entries, _)
                     if entries
                         .iter()
                         .any(|b| b.kind == BindingKind::StorageTextureAtomicR64Uint) =>
@@ -870,16 +871,19 @@ impl MetalDevice {
                 Command::CreateTextureView(..)
                 | Command::CreateTextureViewMip { .. }
                 | Command::CreateComputePipeline(..)
+                | Command::CreateDynamicBindGroupLayout(..)
                 | Command::CreateSampler(..)
                 | Command::CreateAnisotropicSampler(..)
                 | Command::CreateBakedShaderModule(..) => {
                     scan.has_create = true;
                 }
                 Command::CreateBindGroup(_, _, entries) => {
-                    if entries
-                        .iter()
-                        .any(|e| matches!(e.resource, BindingResource::TextureHeap(_)))
-                        && !self.supports_texture_heap()
+                    if entries.iter().any(|e| {
+                        matches!(
+                            e.resource,
+                            BindingResource::TextureHeap(_) | BindingResource::TextureHeap8(_)
+                        )
+                    }) && !self.supports_texture_heap()
                     {
                         return Err(refuse(
                             i,

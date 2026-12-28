@@ -3,7 +3,9 @@
 mod limits;
 mod pipelines;
 
-pub(super) use limits::{Formats, Minimums, check_shader_capabilities, formats, minimums};
+pub(super) use limits::{
+    Formats, Minimums, check_shader_capabilities, check_shader_images, formats, minimums,
+};
 pub(in crate::preflight) use limits::{
     binding, footprint, layout_totals, vertex_alignment, vertex_width,
 };
@@ -61,6 +63,7 @@ pub(super) struct Preflight<'a> {
     caps: Capabilities,
     modules: BTreeMap<u32, ShaderKey>,
     buffer_sizes: BTreeMap<u32, u64>,
+    dynamic_layouts: BTreeMap<u32, limits::DynamicBuffers>,
     /// This frame's samplers: comparison, and linear filtering at any level.
     samplers: BTreeMap<u32, (bool, bool)>,
     mesh_pipelines: std::collections::BTreeSet<u32>,
@@ -96,6 +99,7 @@ impl<'a> Preflight<'a> {
             compute_groups: Slots::default(),
             compute_checked: false,
             buffer_sizes: BTreeMap::new(),
+            dynamic_layouts: BTreeMap::new(),
             presented_surfaces: std::collections::BTreeSet::new(),
             pass: Pass::default(),
         }
@@ -164,7 +168,7 @@ impl<'a> Preflight<'a> {
     pub fn command(&mut self, c: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
         match c {
-            SetBindGroup(slot, h) => {
+            SetBindGroup(slot, h) | SetBindGroupOffsets(slot, h, _) => {
                 if *slot >= self.cx.properties.limits.max_bound_descriptor_sets {
                     return Err(
                         "Vulkan bind group slot limit; fix: use a slot inside the device limit"
@@ -209,7 +213,7 @@ impl<'a> Preflight<'a> {
                     self.compute_checked = false;
                 }
             }
-            SetComputeBindGroup(slot, h) => {
+            SetComputeBindGroup(slot, h) | SetComputeBindGroupOffsets(slot, h, _) => {
                 if *slot >= limits.max_bound_descriptor_sets {
                     return Err(
                         "Vulkan compute bind group slot limit; fix: use a slot inside the device limit"
@@ -293,19 +297,6 @@ impl<'a> Preflight<'a> {
                     "unknown Vulkan shader key; fix: register the baked shader before creating its module",
                 )?;
                 check_shader_capabilities(&shader.artifact, self.caps)?;
-                if !self.cx.extended_storage
-                    && shader.artifact.reflection.entries.iter().any(|e| {
-                        e.bindings.iter().any(|b| {
-                            matches!(
-                                b.kind,
-                                BindingKind::StorageTextureWriteRg16Float
-                                    | BindingKind::StorageTextureWriteR8Unorm
-                            )
-                        })
-                    })
-                {
-                    return Err("Vulkan shaderStorageImageExtendedFormats unavailable".into());
-                }
                 self.modules.insert(h.index, *key);
             }
             CreateBuffer(h, d) => {
@@ -326,6 +317,19 @@ impl<'a> Preflight<'a> {
                 let linear = [d.min, d.mag, d.mipmap].contains(&Filter::Linear);
                 self.samplers.insert(h.index, (d.compare.is_some(), linear));
             }
+            CreateDynamicBindGroupLayout(h, entries, dynamic) => {
+                if self
+                    .cx
+                    .mesh_program()
+                    .and_then(|p| p.storage)
+                    .is_some_and(|s| s.matches(entries))
+                {
+                    return Err("Vulkan mesh storage requires fixed bindings; fix: use a static mesh group layout".into());
+                }
+                let counts = limits::DynamicBuffers::count(entries, dynamic);
+                counts.check(limits)?;
+                self.dynamic_layouts.insert(h.index, counts);
+            }
             CreateBindGroup(_, layout, entries) => {
                 let layout = view.bindings(layout)?;
                 for entry in entries {
@@ -338,7 +342,7 @@ impl<'a> Preflight<'a> {
                         BindingResource::Buffer(_, offset, size) => {
                             binding(kind, offset, size, limits)?
                         }
-                        BindingResource::TextureHeap(_) => {
+                        BindingResource::TextureHeap(_) | BindingResource::TextureHeap8(_) => {
                             if !self.cx.sampled_indexing {
                                 return Err("sampled image non-uniform indexing unavailable".into());
                             }
@@ -377,6 +381,22 @@ impl<'a> Preflight<'a> {
                     .map(|g| view.bindings(g))
                     .collect::<Result<Vec<_>, _>>()?;
                 layout_totals(&sets, limits)?;
+                let mut total = limits::DynamicBuffers::default();
+                for (group, entries) in groups.iter().zip(&sets) {
+                    let counts = if let Some(&counts) = self.dynamic_layouts.get(&group.index) {
+                        counts
+                    } else if let Some(Object::BindGroupLayout(layout)) =
+                        self.live(Kind::BindGroupLayout, group.index)
+                    {
+                        limits::DynamicBuffers::count(entries, &layout.dynamic)
+                    } else {
+                        // A new static layout needs no entry in dynamic_layouts.
+                        continue;
+                    };
+                    total.uniform += counts.uniform;
+                    total.storage += counts.storage;
+                }
+                total.check(limits)?;
                 if let Some(storage) = self.cx.mesh_program().and_then(|p| p.storage) {
                     let matches = sets.iter().filter(|s| storage.matches(s)).count();
                     if matches > 1 {
@@ -735,7 +755,9 @@ impl Preflight<'_> {
                         let (compare, filtered) = self.sampler(s.index);
                         linear |= filtered && !compare;
                     }
-                    BindingResource::Texture(_) | BindingResource::TextureHeap(_) => {
+                    BindingResource::Texture(_)
+                    | BindingResource::TextureHeap(_)
+                    | BindingResource::TextureHeap8(_) => {
                         for v in b.resource.sampled_views() {
                             let format = view.attachment(v)?.format;
                             if !self

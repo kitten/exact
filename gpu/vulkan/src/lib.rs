@@ -389,6 +389,11 @@ impl<M: Mode> GraphicsQueue<M> {
                 return Err("Vulkan compute shader requires 64-bit buffer atomics. Select the 32-bit reduction.".into());
             }
             preflight::check_shader_capabilities(&artifact, self.capabilities())?;
+            preflight::check_shader_images(
+                &artifact,
+                self.cx.extended_storage,
+                self.cx.sampled_indexing,
+            )?;
             let key = artifact.reflection.key;
             let previous = checked
                 .get(&key)
@@ -511,7 +516,7 @@ impl<M: Mode> GraphicsQueue<M> {
         }
     }
 
-    /// Whether a native four-view texture heap can use nonuniform indexing.
+    /// Whether a native texture heap can use nonuniform indexing.
     pub fn supports_texture_heap(&self) -> bool {
         self.cx.sampled_indexing
     }
