@@ -587,7 +587,13 @@ impl<M: Mode> GraphicsQueue<M> {
     }
 
     /// Validate once. Recording, hazard tracking and completion remain per submission.
-    pub fn prepare(&mut self, frame: Frame) -> Result<CommandTemplate<'_, Self>, Refusal> {
+    /// Pass `&frame` to retain the recording after the template is dropped.
+    /// Each call rechecks its handles against the current device generation.
+    pub fn prepare<'a>(
+        &'a mut self,
+        frame: impl Into<std::borrow::Cow<'a, Frame>>,
+    ) -> Result<CommandTemplate<'a, Self>, Refusal> {
+        let frame = frame.into();
         self.heed();
         self.check(&frame)?;
         CommandTemplate::checked(self, frame, move |device, id, frame| {
