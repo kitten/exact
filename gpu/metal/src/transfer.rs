@@ -184,6 +184,7 @@ pub(super) struct Transfers {
     borrowed_chunk: usize,
     borrowed_large: Vec<(usize, usize)>,
     pub indirect_scratch: Vec<Obj<dyn MTLBuffer>>,
+    pub counted: Vec<indirect::Counted>,
     pub indirect_cursor: usize,
     pub reads: Vec<PendingReadback>,
     #[cfg(exact_world_snapshot)]
@@ -261,7 +262,15 @@ impl Transfers {
         let buffers = chunks
             .chain(self.indirect_scratch.iter())
             .chain(self.reads.iter().map(|r| r.buffer()));
-        buffers.map(|b| crate::memory::size(&**b)).sum()
+        buffers.map(|b| crate::memory::size(&**b)).sum::<u64>()
+            + self
+                .counted
+                .iter()
+                .map(|list| match list {
+                    indirect::Counted::Commands(raw, _) => crate::memory::size(&**raw),
+                    indirect::Counted::Arguments(..) => 0,
+                })
+                .sum::<u64>()
     }
     pub fn reset(&mut self) {
         self.auxiliary = None;
@@ -273,6 +282,7 @@ impl Transfers {
         self.borrowed_chunk = 0;
         reset_vec(&mut self.borrowed_large, 16, 0);
         reset_vec(&mut self.indirect_scratch, 16, 0);
+        reset_vec(&mut self.counted, 16, 0);
         self.indirect_cursor = 0;
         reset_vec(&mut self.reads, 16, 0);
         #[cfg(exact_world_snapshot)]
@@ -406,7 +416,8 @@ impl Transfers {
                         .position(|c| matches!(c, Command::EndRenderPass))
                         .expect("validated pass");
                     let commands = &commands[..end];
-                    let lists = indirect::prepare_counted(device, scope, commands, staged)?;
+                    let first_list = self.counted.len();
+                    indirect::prepare_counted(device, self, scope, commands, staged)?;
                     let clamped_spec =
                         indirect::prepare_pass(device, self, scope, commands, staged)?;
                     let no_depth =
@@ -436,7 +447,7 @@ impl Transfers {
                             indirect: clamped,
                             rate: device.rate_maps.get(&pass.pass),
                             tiles: !device.tile_programs.is_empty(),
-                            lists: &lists,
+                            lists: &self.counted[first_list..],
                         },
                         &mut device.count,
                     )?;
