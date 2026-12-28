@@ -104,9 +104,10 @@ pub(crate) fn bake_parsed(
     Ok(artifact)
 }
 
-fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String> {
+pub(crate) fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String> {
     let restrict = BoundsCheckPolicy::Restrict;
-    let options = spv::Options {
+    let mut options = spv::Options {
+        force_loop_bounding: !crate::passes::bounded(&shader.module),
         lang_version: (1, 3),
         flags: WriterFlags::FORCE_POINT_SIZE
             | if shader.constants.is_empty() {
@@ -171,6 +172,18 @@ fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String> {
     };
     let mut modules = Vec::new();
     for entry in &shader.module.entry_points {
+        let scratch = crate::passes::scratch(shader, modules.len());
+        options.zero_initialize_workgroup_memory = if scratch.initialized {
+            spv::ZeroInitializeWorkgroupMemoryMode::None
+        } else {
+            spv::ZeroInitializeWorkgroupMemoryMode::Polyfill
+        };
+        options.bounds_check_policies.index =
+            if entry.stage == naga::ShaderStage::Compute && scratch.indices_safe {
+                BoundsCheckPolicy::Unchecked
+            } else {
+                restrict
+            };
         let pipeline = spv::PipelineOptions {
             shader_stage: entry.stage,
             entry_point: entry.name.clone(),

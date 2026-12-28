@@ -37,7 +37,12 @@ impl Shader {
         }
         Self::reflect(wgsl, module, info)
     }
-    pub(crate) fn reflect(wgsl: &str, module: Module, info: ModuleInfo) -> Result<Self, String> {
+    pub(crate) fn reflect(
+        wgsl: &str,
+        mut module: Module,
+        mut info: ModuleInfo,
+    ) -> Result<Self, String> {
+        crate::passes::fold(&mut module, &mut info);
         let mut layout = Layouter::default();
         layout.update(module.to_ctx()).map_err(|e| e.to_string())?;
         let mut entries = Vec::with_capacity(module.entry_points.len());
