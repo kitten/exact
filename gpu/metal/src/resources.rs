@@ -467,13 +467,16 @@ impl MetalDevice {
             self.count.pipelines_created(1);
             #[cfg(target_os = "macos")]
             if let Some(program) = prepared.mesh {
-                let state = program
-                    .create(&self.raw, &prepared.descriptor, &prepared.desc)
-                    .map_err(|reason| Refusal {
-                        command_index,
-                        reason,
-                    })?;
-                staged.insert_pipeline(id, prepared, state);
+                match program.create(&self.raw, &prepared.descriptor, &prepared.desc) {
+                    Ok(state) => staged.insert_pipeline(id, prepared, state),
+                    Err(reason) => {
+                        failure = Some(Refusal {
+                            command_index,
+                            reason,
+                        });
+                        break;
+                    }
+                }
                 continue;
             }
             if parallel {
