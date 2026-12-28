@@ -81,12 +81,14 @@ pub(super) struct Pipeline {
 pub(super) struct StagedResources {
     pub objects: Map,
     pub archive: Vec<archive::Entry>,
+    pub pipelines: pipeline_cache::PipelineCache,
 }
 struct PreparedPipeline {
     tile: Option<tile::TilePipeline>,
     #[cfg(target_os = "macos")]
     mesh: Option<&'static MeshProgram>,
     counted: Option<Retained<MTLRenderPipelineDescriptor>>,
+    cache_key: Option<pipeline_cache::Key>,
     archive_key: Option<([u8; 32], archive::PipelineKey)>,
     descriptor: Retained<MTLRenderPipelineDescriptor>,
     depth: Option<Obj<dyn MTLDepthStencilState>>,
@@ -132,6 +134,9 @@ impl StagedResources {
         prepared: PreparedPipeline,
         state: Obj<dyn MTLRenderPipelineState>,
     ) {
+        if let Some(key) = prepared.cache_key {
+            self.pipelines.insert(key, state.clone());
+        }
         if let Some((seal, key)) = prepared.archive_key {
             self.archive.push((seal, key, prepared.descriptor));
         }
@@ -441,6 +446,12 @@ impl MetalDevice {
                                     variant.manifest_sha256,
                                     archive::PipelineKey::new(&prepared.stages, d),
                                 ));
+                            } else if self.archive.is_none() && prepared.tile.is_none() {
+                                prepared.cache_key = Some((
+                                    variant.manifest_sha256,
+                                    libraries.constants.key(variant.key),
+                                    archive::PipelineKey::new(&prepared.stages, d),
+                                ));
                             }
                             Ok(prepared)
                         });
@@ -495,6 +506,15 @@ impl MetalDevice {
                     break;
                 }
             };
+            if let Some(key) = &prepared.cache_key
+                && let Some(state) = staged
+                    .pipelines
+                    .get(key)
+                    .or_else(|| self.pipeline_cache.get(key))
+            {
+                staged.insert_pipeline(id, prepared, state);
+                continue;
+            }
             self.count.pipelines_created(1);
             #[cfg(target_os = "macos")]
             if let Some(program) = prepared.mesh {
@@ -665,6 +685,7 @@ fn prepare_pipeline(
         #[cfg(target_os = "macos")]
         mesh: None,
         counted: None,
+        cache_key: None,
         archive_key: None,
         descriptor: desc,
         depth,

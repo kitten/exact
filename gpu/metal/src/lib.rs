@@ -26,6 +26,7 @@ mod host;
 pub use host::HostLayer;
 mod indirect;
 pub use indirect::CountedDrawPath;
+mod pipeline_cache;
 mod planner;
 mod prepared;
 mod submission;
@@ -202,6 +203,7 @@ pub struct MetalDevice {
     /// Memory for textures that a frame is yet to create, by their handles.
     layer_memory: BTreeMap<u32, LayerMemory>,
     shaders: Libraries,
+    pipeline_cache: pipeline_cache::PipelineCache,
     archive: Option<archive::Archive>,
     /// What converts a presented RGBA8 picture into a BGRA8 window layer, made
     /// when a window is attached.
@@ -333,6 +335,7 @@ impl MetalDevice {
                 resources: Map::default(),
                 layer_memory: BTreeMap::new(),
                 shaders: Libraries::new(),
+                pipeline_cache: Default::default(),
                 archive: None,
                 layers: BTreeMap::new(),
                 conversion: None,
@@ -661,6 +664,7 @@ impl MetalDevice {
             self.table.detach(surface);
         }
         self.resources.clear();
+        self.pipeline_cache = Default::default();
         self.discarded.clear();
         self.discarded_scratch.clear();
         self.retired.clear();
@@ -997,6 +1001,7 @@ impl MetalDevice {
         let StagedResources {
             objects: staged,
             archive: descriptors,
+            pipelines,
         } = if scan.has_create {
             self.stage(frame, minimums, compute_minimums)?
         } else {
@@ -1138,6 +1143,7 @@ impl MetalDevice {
             archive.extend(descriptors);
         }
         if scan.has_pipeline {
+            self.pipeline_cache.commit(pipelines);
             for c in &frame.commands {
                 if let Command::CreateRenderPipeline(h, _) = c {
                     self.reply(id, ReplyBody::PipelineReady(*h));
