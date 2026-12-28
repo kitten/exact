@@ -166,6 +166,37 @@ fn a_submit_that_fails_otherwise_releases_its_unsubmitted_work() {
 }
 
 #[test]
+fn a_pending_sparse_bind_alone_requires_queue_completion() {
+    let mut d = open();
+    if !d.flight.is_empty() {
+        d.cx.wait(d.serial).unwrap();
+        d.settle();
+    }
+    assert!(d.flight.is_empty() && d.retired.is_empty());
+
+    // Model the state after a sparse fence times out, even on adapters
+    // without sparse images. No frame serial covers the bind.
+    d.cx.sparse_bind_pending.set(true);
+    d.lose("sparse bind timed out".into());
+    d.cx.trace.borrow_mut().faults = vec![(Point::Idle, vk::Result::TIMEOUT, 1)];
+    let before = counts(&d).1;
+    assert_eq!(
+        d.close_generation(Instant::now() + present::BOUND, generation::Close::Recover),
+        Err(vk::Result::TIMEOUT)
+    );
+    assert!(d.cx.sparse_bind_pending.get());
+    assert_eq!(counts(&d).1, before);
+
+    d.cx.trace.borrow_mut().faults.clear();
+    d.close_generation(Instant::now() + present::BOUND, generation::Close::Recover)
+        .unwrap();
+    assert!(!d.cx.sparse_bind_pending.get());
+    let (released, messages) = teardown(d);
+    assert!(released > before);
+    assert!(messages.is_empty(), "{}", messages.join("\n"));
+}
+
+#[test]
 fn a_failed_wait_at_teardown_keeps_everything_the_queue_may_use() {
     for fail in [
         None,

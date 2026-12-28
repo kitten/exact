@@ -1,0 +1,149 @@
+#[path = "../src/sparse.rs"]
+mod sparse;
+
+use ash::vk;
+use exact_gpu_device::{AtlasTile, Size};
+use sparse::{Pages, supported};
+
+#[test]
+fn sparse_depth_requires_bindable_queue_and_zero_reads() {
+    let features = vk::PhysicalDeviceFeatures::default()
+        .sparse_binding(true)
+        .sparse_residency_image2_d(true);
+    let strict = vk::PhysicalDeviceSparseProperties::default().residency_non_resident_strict(true);
+    let queue = vk::QueueFlags::GRAPHICS | vk::QueueFlags::SPARSE_BINDING;
+    assert!(supported(&features, &strict, queue));
+    assert!(!supported(&features.sparse_binding(false), &strict, queue));
+    assert!(!supported(
+        &features.sparse_residency_image2_d(false),
+        &strict,
+        queue
+    ));
+    assert!(!supported(&features, &Default::default(), queue));
+    assert!(!supported(&features, &strict, vk::QueueFlags::GRAPHICS));
+}
+
+#[test]
+fn sparse_depth_reuses_only_evicted_slots_and_rejects_opaque_bindings() {
+    let size = Size {
+        width: 257,
+        height: 128,
+    };
+    let props = vk::SparseImageFormatProperties::default()
+        .aspect_mask(vk::ImageAspectFlags::DEPTH)
+        .image_granularity(vk::Extent3D {
+            width: 128,
+            height: 128,
+            depth: 1,
+        });
+    let depth = vk::SparseImageMemoryRequirements::default()
+        .format_properties(props)
+        .image_mip_tail_first_lod(1);
+    let metadata = depth.format_properties(props.aspect_mask(vk::ImageAspectFlags::METADATA));
+    let pages =
+        |budget, req: &[vk::SparseImageMemoryRequirements]| Pages::new(size, budget, 65536, req);
+    assert!(pages(2, &[]).is_none());
+    assert!(pages(2, &[depth, metadata]).is_none());
+    assert!(pages(2, &[metadata]).is_none());
+    assert!(pages(2, &[depth.image_mip_tail_first_lod(0)]).is_none());
+    assert!(pages(3, &[depth]).is_none());
+    let [a, b, c] = [0, 1, 2].map(|x| AtlasTile { x, y: 0 });
+    let initial = pages(2, &[depth]).unwrap();
+    let first = initial.replace(initial.state.with_tiles(&[a, b]).unwrap());
+    assert!(first.state.with_tiles(&[a, b, c]).is_err());
+    let next = first.replace(first.state.with_delta(&[a], &[c, c]).unwrap());
+    let removed = first.binds_except(&next);
+    let added = next.binds_except(&first);
+    assert_eq!((removed.len(), added.len()), (1, 1));
+    assert_eq!(removed[0].offset.x, 0);
+    assert_eq!(added[0].offset.x, 256);
+    assert_eq!(added[0].extent.width, 1);
+    assert_eq!(
+        added[0].subresource.aspect_mask,
+        vk::ImageAspectFlags::DEPTH
+    );
+    assert_eq!(added[0].memory_offset, removed[0].memory_offset);
+    let empty = next.replace(next.state.with_tiles(&[]).unwrap());
+    let all = next.binds_except(&empty);
+    assert_eq!(all[0].memory_offset, 65536);
+    assert_eq!(all[1].memory_offset, 0);
+    assert!(empty.binds_except(&next).is_empty());
+}
+
+#[test]
+fn depth_tile_geometry_needs_one_nonempty_depth_aspect() {
+    let tile = vk::Extent3D {
+        width: 128,
+        height: 64,
+        depth: 1,
+    };
+    let depth = vk::SparseImageFormatProperties::default()
+        .aspect_mask(vk::ImageAspectFlags::DEPTH)
+        .image_granularity(tile);
+    let metadata = depth.aspect_mask(vk::ImageAspectFlags::METADATA);
+    assert_eq!(
+        sparse::tile_size(&[depth]),
+        Some(Size {
+            width: 128,
+            height: 64
+        })
+    );
+    assert_eq!(sparse::tile_size(&[]), None);
+    assert_eq!(sparse::tile_size(&[depth, metadata]), None);
+    assert_eq!(sparse::tile_size(&[metadata]), None);
+    assert_eq!(
+        sparse::tile_size(&[depth.image_granularity(tile.width(0))]),
+        None
+    );
+    assert_eq!(
+        sparse::tile_size(&[depth.image_granularity(tile.depth(2))]),
+        None
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "requires a Vulkan adapter"]
+fn bind_swap_and_evict_depth_pages() {
+    use exact_gpu_device::{AtlasUpdate, Capabilities, Handle};
+    use exact_gpu_vulkan::VulkanDevice;
+    let mut device = if std::env::var_os("EXACT_VULKAN_VALIDATION").is_some() {
+        VulkanDevice::with_validation(Capabilities::default())
+    } else {
+        VulkanDevice::new(Capabilities::default())
+    }
+    .unwrap();
+    let Some(tile) = device.depth_atlas_tile_size() else {
+        eprintln!("sparse depth unavailable");
+        return;
+    };
+    let size = Size {
+        width: tile.width * 4,
+        height: tile.height * 4,
+    };
+    let handle = Handle::new(0, 1);
+    if device
+        .create_depth_atlas(handle, size, 1)
+        .unwrap()
+        .is_none()
+    {
+        eprintln!("dense atlas fallback");
+        return;
+    }
+    let [a, b] = [0, 1].map(|x| AtlasTile { x, y: 0 });
+    device.set_atlas_tiles(handle, &[a]).unwrap();
+    for (from, to) in [(a, b), (b, a)] {
+        device
+            .update_atlas_tiles(
+                handle,
+                AtlasUpdate::Delta {
+                    remove: &[from],
+                    add: &[to],
+                },
+            )
+            .unwrap();
+    }
+    device.set_atlas_tiles(handle, &[]).unwrap();
+    assert!(device.take_validation_messages().is_empty());
+    eprintln!("sparse depth swap completed");
+}
