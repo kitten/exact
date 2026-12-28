@@ -100,6 +100,17 @@ pub(crate) fn check_shader_capabilities(
     artifact: &BakedVulkanShader,
     caps: Capabilities,
 ) -> Result<(), String> {
+    if !caps.contains(Capabilities::COMPUTE_SUBGROUPS)
+        && artifact
+            .modules
+            .iter()
+            .any(|m| exact_gpu_manifest::vulkan::spirv_uses_subgroups(m))
+    {
+        return Err(
+            "Vulkan shader requires ComputeSubgroups; request it or select a portable shader"
+                .into(),
+        );
+    }
     if artifact.requires_shader_f16() && !caps.contains(Capabilities::SHADER_F16) {
         return Err(
             "Vulkan shader declares F16/16-bit SPIR-V capability without granted ShaderF16; fix: request Capabilities::SHADER_F16 or bake without f16"

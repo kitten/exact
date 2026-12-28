@@ -164,7 +164,10 @@ impl Adapter {
             let mut maintenance3 = vk::PhysicalDeviceMaintenance3Properties::default();
             let mut maintenance4 = vk::PhysicalDeviceMaintenance4Properties::default();
             let mut about = vk::PhysicalDeviceDriverProperties::default();
-            let mut chain = vk::PhysicalDeviceProperties2::default().push_next(&mut maintenance3);
+            let mut subgroups = vk::PhysicalDeviceSubgroupProperties::default();
+            let mut chain = vk::PhysicalDeviceProperties2::default()
+                .push_next(&mut maintenance3)
+                .push_next(&mut subgroups);
             if api >= vk::API_VERSION_1_3 {
                 chain = chain.push_next(&mut maintenance4);
             }
@@ -176,6 +179,7 @@ impl Adapter {
                 chain = chain.push_next(&mut about);
             }
             driver.get_physical_device_properties2(physical, &mut chain);
+            profile.compute_subgroups = compute_subgroups(&subgroups);
             let max_buffer_size = if api >= vk::API_VERSION_1_3 {
                 maintenance4.max_buffer_size
             } else {
@@ -475,4 +479,35 @@ impl Extensions {
                 .then(|| khr::maintenance5::Device::new(instance, device)),
         }
     }
+}
+
+// A single portable compute profile covers all subgroup capabilities the
+// SPIR-V bake admits. No fixed width or subgroup size control is implied.
+fn compute_subgroups(properties: &vk::PhysicalDeviceSubgroupProperties<'_>) -> bool {
+    use vk::SubgroupFeatureFlags as Ops;
+    properties
+        .supported_stages
+        .contains(vk::ShaderStageFlags::COMPUTE)
+        && properties.supported_operations.contains(
+            Ops::BASIC
+                | Ops::VOTE
+                | Ops::ARITHMETIC
+                | Ops::BALLOT
+                | Ops::SHUFFLE
+                | Ops::SHUFFLE_RELATIVE,
+        )
+}
+
+#[test]
+fn compute_subgroups_require_the_whole_profile_in_compute() {
+    let mut p = vk::PhysicalDeviceSubgroupProperties {
+        supported_operations: vk::SubgroupFeatureFlags::from_raw(63),
+        supported_stages: vk::ShaderStageFlags::FRAGMENT,
+        ..Default::default()
+    };
+    assert!(!compute_subgroups(&p));
+    p.supported_stages = vk::ShaderStageFlags::COMPUTE;
+    assert!(compute_subgroups(&p));
+    p.supported_operations &= !vk::SubgroupFeatureFlags::ARITHMETIC;
+    assert!(!compute_subgroups(&p));
 }
