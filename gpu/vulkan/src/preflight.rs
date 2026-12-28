@@ -49,6 +49,8 @@ struct Checked {
 }
 
 pub(super) struct Preflight<'a> {
+    #[cfg(target_os = "android")]
+    layers: &'a BTreeMap<u32, LayerMemory>,
     cx: &'a ffi::Context,
     formats: &'a Formats,
     surfaces: &'a BTreeMap<u32, present::Surface>,
@@ -75,6 +77,8 @@ pub(super) struct Preflight<'a> {
 impl<'a> Preflight<'a> {
     pub fn new<M: Mode>(device: &'a GraphicsQueue<M>, frame: &'a Frame) -> Self {
         Self {
+            #[cfg(target_os = "android")]
+            layers: &device.layer_memory,
             cx: &device.cx,
             formats: &device.formats,
             surfaces: &device.surfaces,
@@ -313,6 +317,10 @@ impl<'a> Preflight<'a> {
                 self.buffer_sizes.insert(h.index, size);
             }
             CreateTexture(_, d) => self.texture(d, 1)?,
+            #[cfg(target_os = "android")]
+            CreateMipTexture(h, ..) if self.layers.contains_key(&h.index) => {
+                return Err("layer memory requires CreateTexture".into());
+            }
             CreateMipTexture(_, d, levels) => self.texture(d, *levels)?,
             CreateSampler(h, d) | CreateAnisotropicSampler(h, d, _) => {
                 let linear = [d.min, d.mag, d.mipmap].contains(&Filter::Linear);

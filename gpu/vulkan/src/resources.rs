@@ -1015,7 +1015,8 @@ impl<M: Mode> GraphicsQueue<M> {
         };
         use Command::*;
         #[cfg(target_os = "android")]
-        let slots = TexturePlacements::plan_excluding(frame, |id| self.layer_memory.contains_key(&id));
+        let slots =
+            TexturePlacements::plan_excluding(frame, |id| self.layer_memory.contains_key(&id));
         #[cfg(not(target_os = "android"))]
         let slots = TexturePlacements::plan(frame);
         let mut staged = Objects::default();
@@ -1057,9 +1058,9 @@ impl<M: Mode> GraphicsQueue<M> {
                     ))
                 }
                 #[cfg(target_os = "android")]
-                CreateTexture(_, d) if self.layer_memory.contains_key(&id) => {
-                    Object::Texture(Rc::new(Texture::in_layer(cx, d, &self.layer_memory[&id]).map_err(fail)?))
-                }
+                CreateTexture(_, d) if self.layer_memory.contains_key(&id) => Object::Texture(
+                    Rc::new(Texture::in_layer(cx, d, &self.layer_memory[&id]).map_err(fail)?),
+                ),
                 CreateTexture(_, d) | CreateMipTexture(_, d, _) => {
                     let levels = if let CreateMipTexture(_, _, n) = c {
                         *n

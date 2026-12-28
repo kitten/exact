@@ -124,6 +124,16 @@ pub(super) enum Backing {
 }
 
 impl Image {
+    fn owned_memory(&self) -> &Rc<Memory> {
+        match &self.backing {
+            Backing::Own(memory) => memory,
+            #[cfg(target_os = "android")]
+            Backing::Layer(_) => {
+                unreachable!("imported images cannot supply placement or sparse storage")
+            }
+        }
+    }
+
     pub fn raw(&self) -> vk::Image {
         self.handle.raw
     }
@@ -322,11 +332,7 @@ impl Context {
                 })
         });
         let memory = match shared {
-            Some(image) => match &image.backing {
-                Backing::Own(memory) => memory.clone(),
-                #[cfg(target_os = "android")]
-                Backing::Layer(_) => unreachable!("layer images never supply placement slots"),
-            },
+            Some(image) => image.owned_memory().clone(),
             None => Rc::new(self.allocate(needs, MemoryLocation::GpuOnly, false, scheme)?),
         };
         let allocation = memory.allocation.as_ref().unwrap();

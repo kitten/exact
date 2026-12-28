@@ -10,6 +10,10 @@ impl<M: Mode> GraphicsQueue<M> {
         budget: usize,
     ) -> Result<Option<Size>, String> {
         self.heed();
+        #[cfg(target_os = "android")]
+        if self.layer_memory.contains_key(&handle.index) {
+            return Err("layer memory cannot back a depth atlas".into());
+        }
         let desc = depth_atlas_texture(size);
         let frame = Frame {
             commands: vec![Command::CreateTexture(handle, desc.clone())],

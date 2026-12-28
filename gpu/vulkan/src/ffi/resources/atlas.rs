@@ -72,7 +72,7 @@ impl Context {
         )?;
         Ok(Some(Image {
             handle,
-            memory: Rc::new(memory),
+            backing: Backing::Own(Rc::new(memory)),
             shareable: None,
             reused: false,
             pages: Some(Box::new(SparseDepth {
@@ -91,47 +91,48 @@ impl Context {
         prior: Option<u64>,
     ) -> Result<()> {
         let sync = image.pages.as_ref().unwrap();
-        let allocation = image.memory.allocation.as_ref().unwrap();
+        let allocation = image.owned_memory().allocation.as_ref().unwrap();
         let mut remove = old.binds_except(next);
         let mut add = next.binds_except(old);
         for bind in &mut remove {
             bind.memory_offset = 0;
         }
-        for bind in &mut add {
-            // SAFETY: Each slot lies inside the allocation owned by the sparse image.
-            bind.memory = unsafe { allocation.memory() };
-            bind.memory_offset += allocation.offset();
-        }
-
         // Sparse binds have no implicit ordering against draws or one another.
         // Wait for the last submission and order slot reuse on the GPU.
         if let Some(serial) = prior {
             self.wait(serial)?;
         }
-        let binds = |slice| {
-            vk::SparseImageMemoryBindInfo::default()
-                .image(image.raw())
-                .binds(slice)
-        };
-        let removals = [binds(&remove)];
-        let additions = [binds(&add)];
-        let mut unmap = vk::BindSparseInfo::default().image_binds(&removals);
-        let mut map = vk::BindSparseInfo::default().image_binds(&additions);
-        let semaphore = [sync.unmapped.raw];
-        if !remove.is_empty() && !add.is_empty() {
-            unmap = unmap.signal_semaphores(&semaphore);
-            map = map.wait_semaphores(&semaphore);
-        }
-        let batches = [unmap, map];
-        let active = &batches[usize::from(remove.is_empty())..2 - usize::from(add.is_empty())];
-        let fence = sync.bound.raw;
-        // SAFETY: Each successful update retires both batches before returning.
-        // On failure the device is lost and retains the image and its sync objects.
+        // SAFETY: Slots belong to this image. The fence retires both batches.
+        // On timeout closure must drain the queue before releasing the backing.
         unsafe {
+            for bind in &mut add {
+                bind.memory = allocation.memory();
+                bind.memory_offset += allocation.offset();
+            }
+            let binds = |slice| {
+                vk::SparseImageMemoryBindInfo::default()
+                    .image(image.raw())
+                    .binds(slice)
+            };
+            let removals = [binds(&remove)];
+            let additions = [binds(&add)];
+            let mut unmap = vk::BindSparseInfo::default().image_binds(&removals);
+            let mut map = vk::BindSparseInfo::default().image_binds(&additions);
+            let semaphore = [sync.unmapped.raw];
+            if !remove.is_empty() && !add.is_empty() {
+                unmap = unmap.signal_semaphores(&semaphore);
+                map = map.wait_semaphores(&semaphore);
+            }
+            let batches = [unmap, map];
+            let active = &batches[usize::from(remove.is_empty())..2 - usize::from(add.is_empty())];
+            let fence = sync.bound.raw;
             self.raw.reset_fences(&[fence])?;
             self.raw.queue_bind_sparse(self.queue, active, fence)?;
+            self.sparse_bind_pending.set(true);
             self.raw
-                .wait_for_fences(&[fence], true, crate::present::BOUND.as_nanos() as u64)
+                .wait_for_fences(&[fence], true, crate::present::BOUND.as_nanos() as u64)?;
+            self.sparse_bind_pending.set(false);
+            Ok(())
         }
     }
 }
