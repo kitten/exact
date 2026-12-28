@@ -370,7 +370,7 @@ impl WgpuDevice {
     pub fn staging_allocations(&self) -> u64 {
         self.uploads.stats.allocations
     }
-    /// Development-only count of command encoders submitted for render and compute passes.
+    /// Development-only count of command encoders submitted for passes and compressed copies.
     #[cfg(debug_assertions)]
     pub fn pass_submits(&self) -> u64 {
         self.pass_submits
