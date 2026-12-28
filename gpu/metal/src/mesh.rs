@@ -117,8 +117,8 @@ impl MetalDevice {
     ///
     /// # Safety
     /// Supply trusted libraries and unique entry names. The native compute
-    /// entry must share the portable layout. All submitted grids, shader
-    /// accesses and buffer layouts must satisfy the registered functions.
+    /// entry must share the portable layout and workgroup size. All submitted
+    /// grids, shader accesses and buffer layouts must satisfy the registered functions.
     pub unsafe fn set_mesh_programs(&mut self, programs: &'static [MeshProgram]) -> bool {
         if self.lost || !self.supports_mesh() || !valid(programs) {
             return false;
@@ -317,6 +317,64 @@ mod tests {
             max_mesh_groups: 1,
             grid_offset: 16,
         }
+    }
+
+    #[test]
+    fn mesh_producer_validates_the_selected_workgroup_and_binding_size() {
+        let variant = exact_gpu_bake::bake_metal(
+            "@group(0) @binding(0) var<storage,read> data: array<u32, 16>;
+             @compute @workgroup_size(1) fn produce() {}
+             @compute @workgroup_size(1) fn produce_grid() { let x = data[0]; }
+             @compute @workgroup_size(2) fn larger_grid() {}",
+            &[],
+            crate::target(),
+            exact_gpu_manifest::MetalMathMode::Safe,
+        )
+        .unwrap();
+        let key = variant.key;
+        let shader = Handle::new(0, 1);
+        let group = Handle::new(0, 1);
+        let layout = Handle::new(0, 1);
+        let frame = Frame {
+            bytes: b"produce".to_vec(),
+            commands: vec![
+                Command::CreateBakedShaderModule(shader, key, Capabilities::default()),
+                Command::CreateBindGroupLayout(
+                    group,
+                    vec![BindingLayout {
+                        binding: 0,
+                        visibility: Stages::Compute,
+                        kind: BindingKind::StorageRead,
+                    }],
+                ),
+                Command::CreatePipelineLayout(layout, vec![group]),
+                Command::CreateComputePipeline(
+                    Handle::new(0, 1),
+                    ComputePipelineDesc {
+                        layout,
+                        shader,
+                        entry: ByteRange {
+                            offset: 0,
+                            length: 7,
+                        },
+                    },
+                ),
+            ],
+        };
+        let mut device = MetalDevice::new(Capabilities::default()).unwrap();
+        device.register_shaders(vec![variant]).unwrap();
+        assert!(device.check(&frame).unwrap().2.is_empty());
+        const MATCH: &[MeshProgram] = &[program()];
+        const MISMATCH: &[MeshProgram] = &[MeshProgram {
+            compute: Some(("produce", "larger_grid")),
+            ..program()
+        }];
+        assert!(device.mesh_programs.set(key, key, MISMATCH));
+        let refusal = device.check(&frame).expect_err("different workgroup");
+        assert_eq!(refusal.command_index, 3);
+        assert!(refusal.reason.contains("workgroup size differs"));
+        assert!(device.mesh_programs.set(key, key, MATCH));
+        assert_eq!(&*device.check(&frame).unwrap().2[&0], &[((0, 0), 64)]);
     }
 
     #[test]

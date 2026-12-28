@@ -517,6 +517,12 @@ impl MetalDevice {
         self.completion = Some(observer);
     }
 
+    /// Stop reporting durations, including for submissions still in flight.
+    /// Independent collection via [Self::measure_gpu_elapsed] stays enabled if requested.
+    pub fn clear_completion_observer(&mut self) {
+        self.completion = None;
+    }
+
     /// The two identity words preserve Metal’s complete 64-bit registry ID.
     pub fn adapter_identity(&self) -> AdapterIdentity {
         self.adapter.clone()
@@ -801,6 +807,7 @@ impl MetalDevice {
             }
             .map(|(variant, _)| variant)
         })
+        .with_mesh_programs(&self.mesh_programs)
         .with_rate_maps(&self.rate_maps)
         .with_compute_limits(self.max_threads_per_threadgroup, self.max_total_threads)
     }

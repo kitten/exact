@@ -8,6 +8,28 @@ pub(super) enum Pipeline {
     Ready(Obj<dyn MTLComputePipelineState>),
 }
 
+/// Preflight, precompilation and staging must agree on the effective kernel.
+pub(super) fn stage<'a>(
+    variant: &'a BakedMetalVariant,
+    name: &[u8],
+    programs: Option<&mesh::Programs>,
+) -> Result<MetalStage<'a>, String> {
+    let portable = variant
+        .stage(name, Stages::Compute)
+        .ok_or("baked shader compute entry; fix: choose a reflected compute entry")?;
+    let selected = programs.map_or(name, |p| p.compute(variant.key, name));
+    if selected == name {
+        return Ok(portable);
+    }
+    let native = variant
+        .stage(selected, Stages::Compute)
+        .ok_or("missing Metal mesh producer; fix: register a reflected compute entry")?;
+    if native.slots.workgroup_size != portable.slots.workgroup_size {
+        return Err("Metal mesh producer workgroup size differs from the portable entry".into());
+    }
+    Ok(native)
+}
+
 fn lookup<'a>(
     shaders: &'a mut Libraries,
     key: ShaderKey,
@@ -26,10 +48,7 @@ fn lookup<'a>(
     .ok_or_else(|| {
         format!("missing Metal compute variant {key:?}; fix: bake this compute shader")
     })?;
-    let selected = programs.compute(key, name);
-    let stage = variant
-        .stage(selected, Stages::Compute)
-        .ok_or("missing Metal compute stage map")?;
+    let stage = stage(variant, name, Some(programs))?;
     Ok((stage, libraries))
 }
 

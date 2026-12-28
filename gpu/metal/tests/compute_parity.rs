@@ -840,6 +840,9 @@ fn independent_passes_share_a_side_submission_and_join_before_reuse() {
     for (passes, expected_passes) in [(&[][..], 0), (&[78], 1), (&[77, 78, 79, 80], 3)] {
         let enabled = expected_passes > 0;
         let mut metal = MetalDevice::new(Capabilities::default()).unwrap();
+        // Clearing the observer must leave independent metrics collection intact.
+        metal.set_completion_observer(|_, _| panic!("cleared observer ran"));
+        metal.clear_completion_observer();
         metal.set_async_compute_passes(passes);
         metal.register_shaders(rec.metal_variants.clone()).unwrap();
         metal.measure_gpu_elapsed(true);

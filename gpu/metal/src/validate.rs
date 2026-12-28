@@ -20,6 +20,7 @@ fn finish_binding_sizes(mut list: Vec<((u32, u32), u64)>) -> BindingSizes {
 pub(super) struct Checks<'a, F> {
     frame: &'a Frame,
     existing: &'a Map,
+    mesh_programs: Option<&'a mesh::Programs>,
     rate_maps: Option<&'a BTreeMap<u32, rate::RateMap>>,
     /// A registered variant of a key: for these vertex layouts, or any when `None`.
     variants: F,
@@ -66,6 +67,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
         Self {
             frame,
             existing,
+            mesh_programs: None,
             rate_maps: None,
             variants,
             max_threads: [1024, 1024, 1024],
@@ -88,6 +90,11 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             #[cfg(all(test, debug_assertions))]
             draw_checks: [0; 2],
         }
+    }
+
+    pub fn with_mesh_programs(mut self, programs: &'a mesh::Programs) -> Self {
+        self.mesh_programs = Some(programs);
+        self
     }
 
     pub fn with_rate_maps(mut self, maps: &'a BTreeMap<u32, rate::RateMap>) -> Self {
@@ -389,11 +396,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
         variant: &BakedMetalVariant,
         entry_name: &str,
     ) -> Result<BindingSizes, String> {
-        let held = variant
-            .stage(entry_name.as_bytes(), Stages::Compute)
-            .ok_or_else(|| {
-                "baked shader compute entry; fix: choose a reflected compute entry".to_string()
-            })?;
+        let held = compute::stage(variant, entry_name.as_bytes(), self.mesh_programs)?;
         let [wx, wy, wz] = held.slots.workgroup_size;
         let total = u64::from(wx)
             .saturating_mul(u64::from(wy))
