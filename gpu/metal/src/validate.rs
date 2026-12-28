@@ -416,13 +416,8 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                 self.check_draw_state(&view)?;
             }
             Present { target } => {
-                let texture = match target {
-                    PresentTarget::Surface { texture, .. }
-                    | PresentTarget::SharedTexture(texture) => texture,
-                    PresentTarget::CompletedImage(image) => &image.texture,
-                };
                 require(
-                    !is_transient(view.texture(texture)?),
+                    !is_transient(view.texture(target.texture())?),
                     "transient present texture; fix: present a non-transient attachment",
                 )?;
             }

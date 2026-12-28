@@ -437,11 +437,7 @@ impl<'a> Validator<'a> {
     }
 
     pub(super) fn present(&self, target: &PresentTarget) -> Result<(), String> {
-        let h = match target {
-            PresentTarget::Surface { texture: h, .. } | PresentTarget::SharedTexture(h) => h,
-            PresentTarget::CompletedImage(i) => &i.texture,
-        };
-        let d = self.table.texture(h)?;
+        let d = self.table.texture(target.texture())?;
         require(
             !matches!(
                 d.format,
