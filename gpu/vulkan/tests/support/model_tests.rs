@@ -91,6 +91,7 @@ fn expected(selection: Option<Model>) -> Vec<(&'static str, &'static str)> {
         }
         if matches!(m, Adreno620 | Minimum11 | NarrowFormats) {
             rows.push(("sample Depth32Float Linear", "linear filtering"));
+            rows.push(("sample Depth16Unorm Linear", "linear filtering"));
         }
         if m == NarrowFormats {
             rows.push(("pipeline only R8Unorm", "COLOR_ATTACHMENT_BLEND"));

@@ -62,6 +62,8 @@ mod render;
 mod resources;
 mod slots;
 mod sparse;
+mod sparse_buffer;
+pub use sparse_buffer::BufferPageUpdate;
 mod thread_join;
 mod timestamps;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
@@ -537,6 +539,22 @@ impl<M: Mode> GraphicsQueue<M> {
         self.cx.visibility.into()
     }
 
+    /// Query sparse geometry for the format and usages used at creation.
+    pub fn atlas_tile_size(
+        &self,
+        format: Format,
+        usage: TextureUsage,
+    ) -> Result<Size, AtlasFallback> {
+        self.cx.atlas_tile_size(&TextureDesc {
+            format,
+            usage,
+            ..atlas_texture(Size {
+                width: 1,
+                height: 1,
+            })
+        })
+    }
+
     /// Sparse Depth32Float tile geometry, in pixels, before allocating an image.
     /// The extent, page budget, opaque mip tail or metadata can still require
     /// dense storage. The result of create_depth_atlas is authoritative.
@@ -631,8 +649,7 @@ impl<M: Mode> GraphicsQueue<M> {
         let mut stamp = self.replay_state.stamp(self.generation());
         PreparedCommands::checked(frame, move |device: &mut Self, id, frame| {
             device.heed();
-            // Sparse depth residency cannot change acceptance. Preflight
-            // forbids copies into sparse depth and depth uploads are invalid.
+            // Atlas changes invalidate the stamp before another replay can write.
             match stamp.check(&device.replay_state, device.generation(), || {
                 device.check(frame).map(|_| ())
             }) {
@@ -794,7 +811,10 @@ impl<M: Mode> GraphicsQueue<M> {
                 false,
             )
         };
-        if !matches!(work, encode::Work::Atlas { .. }) {
+        if !matches!(
+            work,
+            encode::Work::Atlas { .. } | encode::Work::BufferPages { .. }
+        ) {
             self.settle();
         }
         lap!(self.cx, Completion);
@@ -808,7 +828,8 @@ impl<M: Mode> GraphicsQueue<M> {
             };
         }
         let (serial, sparse_wait) = match work {
-            encode::Work::Atlas { serial, wait, .. } => (serial, wait),
+            encode::Work::Atlas { serial, wait, .. }
+            | encode::Work::BufferPages { serial, wait, .. } => (serial, wait),
             _ => (self.reserve_submission().map_err(unavailable)?, None),
         };
         let mut batch = if self.surfaces.is_empty() && shown {

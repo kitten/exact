@@ -229,6 +229,7 @@ tags!(BindingKind, 0 => BindingKind::Uniform, 1 => BindingKind::StorageRead, 2 =
 24 => BindingKind::StorageTextureArrayWriteRgba8Unorm,
 30 => BindingKind::TextureArrayUnfilterable,
 #[cfg(not(target_arch="wasm32"))] 25 => BindingKind::StorageTextureAtomicR64Uint,
+#[cfg(not(target_arch="wasm32"))] 26 => BindingKind::StorageTextureAtomicR32Uint,
 #[cfg(not(target_arch="wasm32"))] 29 => BindingKind::TextureHeap8);
 
 const fn width<S, T: Field>(_: fn(&S) -> &T) -> usize {

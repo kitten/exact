@@ -934,7 +934,14 @@ impl<'a> Validator<'a> {
             )?;
         }
         require(
-            pass.depth.is_some() == d.depth.is_some(),
+            match (&pass.depth, &d.depth) {
+                (Some(a), Some(state)) => {
+                    let (.., texture) = self.table.view_info(&a.view)?;
+                    texture.format == state.format && texture.samples == d.samples
+                }
+                (None, None) => true,
+                _ => false,
+            },
             "pipeline depth mismatch; fix: match depth attachment",
         )?;
         Ok(())

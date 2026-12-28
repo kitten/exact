@@ -49,7 +49,7 @@ test('the ring refuses each malformed frame as the validator does', async () => 
   assert.deepEqual(await answers(), []);
 });
 for (const [name, from, to] of [
-  ['depth copies whole', "if(a.format.name==='Depth32Float'", "if(false&&a.format.name==='Depth32Float'"],
+  ['depth copies whole', "if(isDepth(a.format.name)", "if(false&&isDepth(a.format.name)"],
   ['constant reset a pass', 's.pass=true;s.constant=s.reads=false;', 's.pass=true;'],
 ]) test(`seed: ${name}`, async () => {
   const wrong = await answers(await implementation(`refusals-${name.replaceAll(' ', '-')}`, from, to));
