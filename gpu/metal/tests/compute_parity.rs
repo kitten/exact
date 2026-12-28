@@ -1170,3 +1170,176 @@ fn native_specializations_share_the_library_and_produce_distinct_results() {
         );
     }
 }
+
+#[test]
+fn volume_mip_upload_and_layered_storage_round_trip() {
+    let mut f = FrameBuilder::new();
+    let shader = f.push_bytes(
+        br"
+@group(0) @binding(0) var src: texture_3d<f32>;
+@group(0) @binding(1) var volume: texture_storage_3d<rgba8unorm,write>;
+@group(0) @binding(2) var layers: texture_storage_2d_array<rgba16float,write>;
+@compute @workgroup_size(1)
+fn fill(@builtin(global_invocation_id) p: vec3u) {
+    let c = textureLoad(src, vec3i(p), 0);
+    textureStore(volume, p, c);
+    textureStore(layers, p.xy, 1u-p.z, c);
+}
+@group(0) @binding(0) var v: texture_3d<f32>;
+@group(0) @binding(1) var a: texture_2d_array<f32>;
+@group(0) @binding(2) var<storage,read_write> result: array<u32>;
+@compute @workgroup_size(1)
+fn gather(@builtin(global_invocation_id) p: vec3u) {
+    result[p.z*2u] = u32(textureLoad(v,vec3i(p),0).x);
+    result[p.z*2u+1u] = u32(textureLoad(a,vec2i(p.xy),i32(p.z),0).x);
+}",
+    );
+    let white = f.push_bytes(&[255; 4]);
+    let h = |i| Handle::<Texture>::new(i, 1);
+    let view = |i| Handle::<TextureView>::new(i, 1);
+    let out = Handle::new(0, 1);
+    let module = Handle::new(0, 1);
+    f.commands
+        .push(Command::CreateShaderModule(module, shader, Capabilities(0)));
+    f.commands.push(Command::CreateBuffer(
+        out,
+        BufferDesc {
+            size: 16,
+            usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+        },
+    ));
+    for i in 0..3 {
+        let desc = TextureDesc {
+            size: Size {
+                width: 1,
+                height: 1,
+            },
+            layers: if i == 0 { 4 } else { 2 },
+            samples: SampleCount::One,
+            format: if i == 2 {
+                Format::Rgba16Float
+            } else {
+                Format::Rgba8Unorm
+            },
+            usage: TextureUsage::TEXTURE_BINDING
+                | match i {
+                    0 => TextureUsage::COPY_DST | TextureUsage::VOLUME,
+                    1 => TextureUsage::STORAGE_BINDING | TextureUsage::VOLUME,
+                    _ => TextureUsage::STORAGE_BINDING,
+                },
+        };
+        let mip = u32::from(i == 0);
+        f.commands
+            .push(Command::CreateMipTexture(h(i), desc, mip + 1));
+        f.commands.push(Command::CreateTextureViewMip {
+            handle: view(i),
+            texture: h(i),
+            base_mip: mip,
+            mip_count: 1,
+        });
+    }
+    f.commands.push(Command::WriteTextureMip(
+        h(0),
+        Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        },
+        white,
+        4,
+        1,
+        1,
+    ));
+    use BindingKind as K;
+    use BindingResource::{Buffer as Buf, Texture as Tex};
+    for (i, name, kinds, resources, reads, writes) in [
+        (
+            0,
+            "fill",
+            [
+                K::Texture3dUnfilterable,
+                K::StorageTexture3dWriteRgba8Unorm,
+                K::StorageTextureArrayWriteRgba16Float,
+            ],
+            [Tex(view(0)), Tex(view(1)), Tex(view(2))],
+            vec![view(0)],
+            vec![view(1), view(2)],
+        ),
+        (
+            1,
+            "gather",
+            [
+                K::Texture3dUnfilterable,
+                K::TextureArray,
+                K::StorageReadWrite,
+            ],
+            [Tex(view(1)), Tex(view(2)), Buf(out, 0, 16)],
+            vec![view(1), view(2)],
+            vec![],
+        ),
+    ] {
+        let entry = f.push_bytes(name.as_bytes());
+        let layout = Handle::new(i, 1);
+        let group = Handle::new(i, 1);
+        let pipeline = Handle::new(i, 1);
+        let bindings = Handle::new(i, 1);
+        f.commands.extend([
+            Command::CreateBindGroupLayout(
+                bindings,
+                kinds
+                    .into_iter()
+                    .enumerate()
+                    .map(|(j, kind)| BindingLayout {
+                        binding: j as u32,
+                        kind,
+                        visibility: Stages::Compute,
+                    })
+                    .collect(),
+            ),
+            Command::CreateBindGroup(
+                group,
+                bindings,
+                resources
+                    .into_iter()
+                    .enumerate()
+                    .map(|(j, resource)| Binding {
+                        binding: j as u32,
+                        resource,
+                    })
+                    .collect(),
+            ),
+            Command::CreatePipelineLayout(layout, vec![bindings]),
+            Command::CreateComputePipeline(
+                pipeline,
+                ComputePipelineDesc {
+                    layout,
+                    shader: module,
+                    entry,
+                },
+            ),
+            Command::BeginComputePass(ComputePassDesc {
+                reads,
+                writes,
+                pass: i,
+            }),
+            Command::SetComputePipeline(pipeline),
+            Command::SetComputeBindGroup(0, group),
+            Command::DispatchWorkgroups(1, 1, 2),
+            Command::EndComputePass,
+        ]);
+    }
+    f.commands.push(Command::ReadBuffer {
+        buffer: out,
+        offset: 0,
+        size: 16,
+        into: 7,
+    });
+    let (metal, wgpu) = run_metal_and_wgpu(&[f.build()], Capabilities::default());
+    let expected: Vec<_> = [0u32, 1, 1, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    assert_eq!(buffer_readbacks(&metal), [(7, expected)]);
+    assert_eq!(buffer_readbacks(&metal), buffer_readbacks(&wgpu));
+}

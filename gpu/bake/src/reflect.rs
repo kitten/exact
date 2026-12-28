@@ -163,11 +163,15 @@ pub(crate) fn binding_kind(
         (
             AddressSpace::Handle,
             TypeInner::Image {
-                dim: ImageDimension::D2,
+                dim,
                 arrayed,
                 class,
             },
         ) => {
+            let volume = *dim == ImageDimension::D3;
+            if !(volume && !arrayed || *dim == ImageDimension::D2) {
+                return Err(None);
+            }
             let kind = match (*arrayed, class) {
                 (
                     a,
@@ -176,7 +180,13 @@ pub(crate) fn binding_kind(
                         multi: false,
                     },
                 ) => {
-                    if a {
+                    if volume {
+                        if filtered {
+                            Texture3d
+                        } else {
+                            Texture3dUnfilterable
+                        }
+                    } else if a {
                         TextureArray
                     } else if filtered {
                         Texture
@@ -190,9 +200,9 @@ pub(crate) fn binding_kind(
                         kind: ScalarKind::Uint,
                         multi: false,
                     },
-                ) => TextureUint,
-                (false, ImageClass::Depth { multi: false }) => DepthTexture,
-                (false, ImageClass::Storage { format, access }) => {
+                ) if !volume => TextureUint,
+                (false, ImageClass::Depth { multi: false }) if !volume => DepthTexture,
+                (array, ImageClass::Storage { format, access }) => {
                     if access.contains(StorageAccess::LOAD) {
                         return Err(Some(
                             "read-write storage texture is unsupported; use write-only storage texture",
@@ -201,13 +211,27 @@ pub(crate) fn binding_kind(
                     if *access != StorageAccess::STORE {
                         return Err(None);
                     }
-                    match format {
-                        StorageFormat::Rgba16Float => StorageTextureWriteRgba16Float,
-                        StorageFormat::R32Float => StorageTextureWriteR32Float,
-                        StorageFormat::R32Uint => StorageTextureWriteR32Uint,
-                        StorageFormat::Rg16Float => StorageTextureWriteRg16Float,
-                        StorageFormat::R8Unorm => StorageTextureWriteR8Unorm,
-                        StorageFormat::Rgba8Unorm => StorageTextureWriteRgba8Unorm,
+                    match (volume, array, format) {
+                        (true, false, StorageFormat::Rgba16Float) => {
+                            StorageTexture3dWriteRgba16Float
+                        }
+                        (true, false, StorageFormat::Rgba8Unorm) => StorageTexture3dWriteRgba8Unorm,
+                        (true, false, StorageFormat::R32Float) => StorageTexture3dWriteR32Float,
+                        (false, true, StorageFormat::Rgba16Float) => {
+                            StorageTextureArrayWriteRgba16Float
+                        }
+                        (false, true, StorageFormat::Rgba8Unorm) => {
+                            StorageTextureArrayWriteRgba8Unorm
+                        }
+                        (false, true, StorageFormat::R32Float) => StorageTextureArrayWriteR32Float,
+                        (false, false, StorageFormat::Rgba16Float) => {
+                            StorageTextureWriteRgba16Float
+                        }
+                        (false, false, StorageFormat::R32Float) => StorageTextureWriteR32Float,
+                        (false, false, StorageFormat::R32Uint) => StorageTextureWriteR32Uint,
+                        (false, false, StorageFormat::Rg16Float) => StorageTextureWriteRg16Float,
+                        (false, false, StorageFormat::R8Unorm) => StorageTextureWriteR8Unorm,
+                        (false, false, StorageFormat::Rgba8Unorm) => StorageTextureWriteRgba8Unorm,
                         _ => return Err(None),
                     }
                 }

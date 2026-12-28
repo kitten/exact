@@ -265,7 +265,10 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                     });
                 }
             }
-            DrawIndirect(..) | DrawIndexedIndirect(..) => self.check_draw_state(&view)?,
+            DrawIndirect(..)
+            | DrawIndexedIndirect(..)
+            | MultiDrawIndirectCount(..)
+            | MultiDrawIndexedIndirectCount(..) => self.check_draw_state(&view)?,
             Present { target } => {
                 let texture = match target {
                     PresentTarget::Surface { texture, .. }

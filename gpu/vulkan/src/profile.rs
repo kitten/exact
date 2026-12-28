@@ -43,6 +43,7 @@ pub struct Profile {
     pub display_timing: bool,
     pub independent_blend: bool,
     pub indirect_first_instance: bool,
+    pub draw_indirect_count: bool,
     pub sampler_anisotropy: bool,
     pub max_sampler_anisotropy: u8,
     pub sample_count_two: bool,
@@ -114,6 +115,11 @@ impl Profile {
                 && has(google::display_timing::NAME)
                 && has(khr::swapchain::NAME),
             independent_blend: features.core.independent_blend != vk::FALSE,
+            // The GPU count itself must fit maxDrawIndirectCount even when
+            // maxDrawCount is smaller. Accept arbitrary u32 counters only.
+            draw_indirect_count: has(khr::draw_indirect_count::NAME)
+                && limits.max_draw_indirect_count == u32::MAX
+                && features.core.multi_draw_indirect != vk::FALSE,
             indirect_first_instance: features.core.draw_indirect_first_instance != vk::FALSE,
             sampler_anisotropy: features.core.sampler_anisotropy != vk::FALSE,
             max_sampler_anisotropy: if features.core.sampler_anisotropy != vk::FALSE
@@ -174,6 +180,7 @@ impl Profile {
                 self.barriers == Path::Extension,
                 khr::synchronization2::NAME,
             ),
+            (self.draw_indirect_count, khr::draw_indirect_count::NAME),
             (self.copies == Path::Extension, khr::copy_commands2::NAME),
             (
                 self.completion == Path::Extension,
@@ -223,6 +230,13 @@ impl Profile {
                 IndirectFirstInstance,
                 self.indirect_first_instance && self.maintenance5 && self.robustness2,
             ),
+            (
+                MultiDrawIndirectCount,
+                self.draw_indirect_count
+                    && self.indirect_first_instance
+                    && self.maintenance5
+                    && self.robustness2,
+            ),
             (TransientAttachments, self.transient_attachments),
             (ShaderF16, self.shader_f16),
             (ComputeSubgroups, self.compute_subgroups),
@@ -247,7 +261,13 @@ impl Profile {
                 self.indirect_first_instance && self.maintenance5 && self.robustness2,
             ),
             (MultiDrawIndirect, false),
-            (MultiDrawIndirectCount, false),
+            (
+                MultiDrawIndirectCount,
+                self.draw_indirect_count
+                    && self.indirect_first_instance
+                    && self.maintenance5
+                    && self.robustness2,
+            ),
             (TransientAttachments, self.transient_attachments),
             (ShaderF16, self.shader_f16),
             (ComputeSubgroups, self.compute_subgroups),
@@ -384,6 +404,38 @@ mod anisotropy_tests {
     }
 
     #[test]
+    fn counted_draws_require_unrestricted_counters_and_sized_robust_fetch() {
+        let mut features = Features::default();
+        features.core.robust_buffer_access = vk::TRUE;
+        features.core.draw_indirect_first_instance = vk::TRUE;
+        features.core.multi_draw_indirect = vk::TRUE;
+        features.maintenance.maintenance5 = vk::TRUE;
+        features.robustness.robust_buffer_access2 = vk::TRUE;
+        let select = |max, extension| {
+            Profile::select::<crate::presentation_mode::Plain>(
+                vk::API_VERSION_1_3,
+                &features,
+                |name| extension || name != khr::draw_indirect_count::NAME,
+                &vk::PhysicalDeviceLimits {
+                    max_draw_indirect_count: max,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap()
+        };
+        let caps = Capabilities::MULTI_DRAW_INDIRECT_COUNT;
+        let mut supported = select(u32::MAX, true);
+        assert!(supported.supported_capabilities().contains(caps));
+        assert!(supported.grant(caps).is_ok());
+        supported.robustness2 = false;
+        for fallback in [supported, select(65535, true), select(u32::MAX, false)] {
+            assert!(!fallback.supported_capabilities().contains(caps));
+            assert!(fallback.grant(caps).is_err());
+        }
+    }
+
+    #[test]
     fn capability_probing_and_grant_enforce_f16_extensions_timestamps_and_lazy_heap() {
         let mut features = Features::default();
         features.core.robust_buffer_access = vk::TRUE;
@@ -450,7 +502,7 @@ mod anisotropy_tests {
             )
             .is_ok()
         );
-        // Unimplemented capabilities remain ungranted.
+        // Unsupported capabilities remain ungranted.
         for ungranted in [
             Capabilities::MULTI_DRAW_INDIRECT,
             Capabilities::MULTI_DRAW_INDIRECT_COUNT,

@@ -332,3 +332,48 @@ fn atomic_scratch_used_by_a_helper_is_local_to_its_entry() {
             .contains("threadgroup ")
     );
 }
+
+#[test]
+fn volume_and_array_bakes_preserve_dimensions() {
+    let wgsl = "
+@group(0) @binding(0) var src: texture_3d<f32>;
+@group(0) @binding(1) var s: sampler;
+@group(0) @binding(2) var volume: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(3) var layers: texture_storage_2d_array<rgba8unorm, write>;
+@compute @workgroup_size(1)
+fn copy_texel(@builtin(global_invocation_id) p: vec3u) {
+    let c = textureSampleLevel(src, s, vec3f(0.5), 0.0);
+    textureStore(volume, p, c);
+    textureStore(layers, p.xy, p.z, c);
+}";
+    let translated = super::translate_metal(wgsl, &[]).unwrap();
+    assert!(translated.sources[0].contains("texture3d<"));
+    assert!(translated.sources[0].contains("texture2d_array<"));
+    #[cfg(target_os = "macos")]
+    {
+        let shader = super::bake_metal(
+            wgsl,
+            &[],
+            exact_gpu_manifest::MetalTarget::MacOs,
+            exact_gpu_manifest::MetalMathMode::DefaultFast,
+        )
+        .unwrap();
+        let bytes =
+            exact_gpu_manifest::encode_metal_manifest(std::slice::from_ref(&shader)).unwrap();
+        assert_eq!(
+            exact_gpu_manifest::decode_metal_manifest(&bytes).unwrap(),
+            [shader]
+        );
+    }
+    #[cfg(feature = "vulkan")]
+    if let Some(path) = std::env::var_os("EXACT_SPIRV_VAL") {
+        let shader =
+            super::bake_vulkan(wgsl, &[], &super::SpirvValidator::open(path).unwrap()).unwrap();
+        let bytes =
+            exact_gpu_manifest::encode_vulkan_manifest(std::slice::from_ref(&shader)).unwrap();
+        assert_eq!(
+            exact_gpu_manifest::decode_vulkan_manifest(&bytes).unwrap(),
+            [shader]
+        );
+    }
+}

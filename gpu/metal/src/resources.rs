@@ -65,9 +65,12 @@ pub(super) enum Bound {
     Sampler(Obj<dyn MTLSamplerState>),
 }
 pub(super) struct Pipeline {
+    pub tile: Option<tile::TilePipeline>,
     #[cfg(target_os = "macos")]
-    pub mesh: Option<pages::Mesh>,
+    pub mesh: Option<&'static MeshProgram>,
     pub state: Obj<dyn MTLRenderPipelineState>,
+    pub counted: Option<Retained<MTLRenderPipelineDescriptor>>,
+    pub counted_state: std::cell::OnceCell<Obj<dyn MTLRenderPipelineState>>,
     pub depth: Option<Obj<dyn MTLDepthStencilState>>,
     pub desc: PipelineDesc,
     pub stages: Vec<MetalStageSlots>,
@@ -79,8 +82,10 @@ pub(super) struct StagedResources {
     pub archive: Vec<archive::Entry>,
 }
 struct PreparedPipeline {
+    tile: Option<tile::TilePipeline>,
     #[cfg(target_os = "macos")]
-    mesh: Option<pages::Mesh>,
+    mesh: Option<&'static MeshProgram>,
+    counted: Option<Retained<MTLRenderPipelineDescriptor>>,
     archive_key: Option<([u8; 32], archive::PipelineKey)>,
     descriptor: Retained<MTLRenderPipelineDescriptor>,
     depth: Option<Obj<dyn MTLDepthStencilState>>,
@@ -105,6 +110,9 @@ impl StagedResources {
             (Kind::RenderPipeline as u32, id),
             Object::Pipeline(Box::new(Pipeline {
                 state,
+                tile: prepared.tile,
+                counted: prepared.counted,
+                counted_state: Default::default(),
                 #[cfg(target_os = "macos")]
                 mesh: prepared.mesh,
                 depth: prepared.depth,
@@ -351,12 +359,34 @@ impl MetalDevice {
                                 &mut self.count,
                             )
                             .and_then(|mut prepared| {
-                                #[cfg(target_os = "macos")]
-                                if let Some(program) = self.page_mesh
-                                    && arena(frame, d.vertex_entry)? == program.vertex.as_bytes()
+                                if self
+                                    .table
+                                    .capabilities
+                                    .contains(Capabilities::MULTI_DRAW_INDIRECT_COUNT)
+                                    // ICBs forbid direct textures and samplers in either stage.
+                                    && prepared.stages.iter().flat_map(|s| &s.bindings)
+                                        .all(|b| b.texture.is_none() && b.sampler.is_none())
                                 {
-                                    prepared.mesh = Some(pages::create(&self.raw, program)?);
+                                    prepared.counted = Some(prepared.descriptor.clone());
                                 }
+                                #[cfg(target_os = "macos")]
+                                {
+                                    let vertex = arena(frame, d.vertex_entry)?;
+                                    prepared.mesh = self
+                                        .mesh_programs
+                                        .iter()
+                                        .find(|p| p.vertex.as_bytes() == vertex);
+                                    if prepared.mesh.is_some() {
+                                        return Ok(prepared);
+                                    }
+                                }
+                                prepared.tile = tile::TilePipeline::prepare(
+                                    &self.raw,
+                                    self.tile_programs,
+                                    frame,
+                                    d,
+                                    &mut self.count,
+                                )?;
                                 if matches!(self.archive, Some(archive::Archive::Collect(_))) {
                                     prepared.archive_key = Some((
                                         variant.manifest_sha256,
@@ -397,7 +427,7 @@ impl MetalDevice {
                         d,
                         &entry.0,
                         &entry.1,
-                        self.page_mesh,
+                        self.mesh_programs,
                         compute_minimums.remove(&id).unwrap_or_default(),
                     )
                     .map_err(fail)?;
@@ -436,6 +466,17 @@ impl MetalDevice {
                 }
             };
             self.count.pipelines_created(1);
+            #[cfg(target_os = "macos")]
+            if let Some(program) = prepared.mesh {
+                let state = program
+                    .create(&self.raw, &prepared.descriptor, &prepared.desc)
+                    .map_err(|reason| Refusal {
+                        command_index,
+                        reason,
+                    })?;
+                staged.insert_pipeline(id, prepared, state);
+                continue;
+            }
             if parallel {
                 let result = ffi::start_pipeline(&self.raw, &prepared.descriptor);
                 waiting.push((command_index, id, prepared, result));
@@ -576,8 +617,10 @@ fn prepare_pipeline(
         None
     };
     Ok(PreparedPipeline {
+        tile: None,
         #[cfg(target_os = "macos")]
         mesh: None,
+        counted: None,
         archive_key: None,
         descriptor: desc,
         depth,

@@ -46,7 +46,7 @@ pub(super) fn pass(
         });
     let reads = desc.reads.iter().map(|h| {
         let image = r.texture(h.index);
-        (h.index, image, 0, image.levels, image.desc.layers.max(1))
+        (h.index, image, 0, image.levels, image.desc.array_layers())
     });
     for (id, image, base_mip, levels, layers) in attachments.chain(reads) {
         access.define(
@@ -139,7 +139,7 @@ pub(super) fn pass(
     let mut buffers = resources::FxSet::default();
     let mut groups = resources::FxMap::default();
     let mut last_group = None;
-    let mut pages = false;
+    let mut mesh = false;
     let mut end = None;
     for (i, c) in rest.iter().enumerate() {
         let (h, range, stages, flags) = match c {
@@ -148,7 +148,7 @@ pub(super) fn pass(
                 break;
             }
             Command::SetPipeline(h) => {
-                pages = encoder.cx.page_mesh.is_some() && r.pipeline(h.index).layout.page_stream();
+                mesh = r.pipeline(h.index).mesh;
                 continue;
             }
             Command::SetVertexBuffer(_, h, o, s) => (
@@ -162,7 +162,15 @@ pub(super) fn pass(
             }
             Command::DrawIndirect(h, o) | Command::DrawIndexedIndirect(h, o) => {
                 let range = match c {
-                    Command::DrawIndirect(_, 16) if pages => ffi::PAGE_GRID,
+                    Command::DrawIndirect(..) if mesh => {
+                        let start = *o
+                            + encoder
+                                .cx
+                                .mesh_program()
+                                .expect("mesh pipeline")
+                                .grid_offset;
+                        start..start + 12
+                    }
                     Command::DrawIndirect(..) => *o..*o + 16,
                     _ => *o..*o + 20,
                 };
@@ -172,6 +180,27 @@ pub(super) fn pass(
                     Stage::DRAW_INDIRECT,
                     Access::INDIRECT_COMMAND_READ,
                 )
+            }
+            Command::MultiDrawIndirectCount(h, o, counter, offset, max)
+            | Command::MultiDrawIndexedIndirectCount(h, o, counter, offset, max) => {
+                let stage = Stage::DRAW_INDIRECT;
+                let flag = Access::INDIRECT_COMMAND_READ;
+                let count = *offset..*offset + 4;
+                if buffers.insert((counter.index, count.clone(), stage.as_raw(), flag.as_raw())) {
+                    access.buffer(
+                        counter.index,
+                        r.buffer(counter.index),
+                        count,
+                        Scope(stage, flag),
+                        false,
+                    );
+                }
+                let stride = if matches!(c, Command::MultiDrawIndexedIndirectCount(..)) {
+                    20
+                } else {
+                    16
+                };
+                (h, *o..*o + u64::from(*max) * stride, stage, flag)
             }
             Command::SetBindGroup(_, h) => {
                 if last_group.replace(h.index) == Some(h.index) {
@@ -221,7 +250,7 @@ pub(super) fn pass(
         access.image(
             id,
             image,
-            image.range(0, image.levels, 0, image.desc.layers.max(1)),
+            image.range(0, image.levels, 0, image.desc.array_layers()),
             Layout::SHADER_READ_ONLY_OPTIMAL,
             Scope(stages, Access::SHADER_SAMPLED_READ),
             false,
@@ -330,7 +359,7 @@ fn viewport(
 /// What a draw reads of its pipeline.
 #[derive(Clone, Copy)]
 struct Bound {
-    pages: bool,
+    mesh: bool,
     index: u32,
     layout: vk::PipelineLayout,
     groups: u32,
@@ -368,7 +397,7 @@ impl RenderState {
                 encoder.bind_pipeline(p.raw.raw);
                 count.pipeline_binds(1);
                 self.pipeline = Some(Bound {
-                    pages: encoder.cx.page_mesh.is_some() && p.layout.page_stream(),
+                    mesh: p.mesh,
                     index: h.index,
                     layout: p.layout.raw.raw,
                     groups: p.groups() as u32,
@@ -410,7 +439,12 @@ impl RenderState {
                 v.min_depth.value(),
                 v.max_depth.value(),
             )),
-            Draw(..) | DrawIndexed(..) | DrawIndirect(..) | DrawIndexedIndirect(..) => {
+            Draw(..)
+            | DrawIndexed(..)
+            | DrawIndirect(..)
+            | DrawIndexedIndirect(..)
+            | MultiDrawIndirectCount(..)
+            | MultiDrawIndexedIndirectCount(..) => {
                 let pipeline = self.pipeline.expect("validated pipeline");
                 if pipeline.constant && !self.constant_set {
                     encoder.blend_constants(self.constant);
@@ -449,8 +483,23 @@ impl RenderState {
                         count.draw_indices(u64::from(s.end - s.start));
                         count.draw_instances(u64::from(instances.end - instances.start));
                     }
-                    DrawIndirect(h, 16) if pipeline.pages => {
-                        encoder.draw_pages(r.buffer(h.index));
+                    MultiDrawIndirectCount(h, o, counter, co, max)
+                    | MultiDrawIndexedIndirectCount(h, o, counter, co, max) => encoder
+                        .draw_counted(
+                            r.buffer(h.index),
+                            *o,
+                            r.buffer(counter.index),
+                            *co,
+                            *max,
+                            matches!(c, MultiDrawIndexedIndirectCount(..)),
+                        ),
+                    DrawIndirect(h, o) if pipeline.mesh => {
+                        let offset = encoder
+                            .cx
+                            .mesh_program()
+                            .expect("mesh pipeline")
+                            .grid_offset;
+                        encoder.draw_mesh(r.buffer(h.index), *o + offset);
                     }
                     DrawIndirect(h, o) | DrawIndexedIndirect(h, o) => {
                         encoder.draw_indirect(
