@@ -56,7 +56,10 @@ impl<'a> Recording<'a> {
         count: &mut Counters,
     ) -> Result<(), (u32, ffi::Error)> {
         use Command::*;
-        if let Work::BufferPages { index, clear, .. } = work {
+        if let Work::BufferPages {
+            index, clear, word, ..
+        } = work
+        {
             let buffer = r.buffer(*index);
             for bytes in clear {
                 self.access
@@ -64,7 +67,7 @@ impl<'a> Recording<'a> {
             }
             self.access.flush(encoder, count);
             for bytes in clear {
-                encoder.zero_buffer(buffer, bytes.clone());
+                encoder.fill_buffer(buffer, bytes.clone(), *word);
             }
         }
         if let Work::Atlas { clear, .. } = work {
@@ -80,7 +83,11 @@ impl<'a> Recording<'a> {
                     self.access
                         .buffer(h.index, buffer, 0..buffer.size, TRANSFER_WRITE, true);
                     self.access.flush(encoder, count);
-                    encoder.zero_buffer(buffer, 0..buffer.size);
+                    let word = match work {
+                        Work::InitializeAtlas(word) => *word,
+                        _ => 0,
+                    };
+                    encoder.fill_buffer(buffer, 0..buffer.size, word);
                 }
                 CreateTexture(h, _) | CreateMipTexture(h, ..) => {
                     let texture = r.texture(h.index);
@@ -811,6 +818,7 @@ pub(super) enum Work {
         serial: u64,
         wait: Option<vk::Semaphore>,
         index: u32,
+        word: u32,
         clear: Vec<std::ops::Range<u64>>,
     },
     Commands,

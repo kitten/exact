@@ -12,8 +12,12 @@ impl Unbound {
         self.needs.alignment
     }
 
-    pub fn allocate(mut self, budget: usize) -> std::result::Result<Option<Buffer>, Error> {
-        let Some(pages) = Pages::new(self.size, self.stride(), budget) else {
+    pub fn allocate(
+        mut self,
+        budget: usize,
+        word: u32,
+    ) -> std::result::Result<Option<Buffer>, Error> {
+        let Some(pages) = Pages::new(self.size, self.stride(), budget, word) else {
             return Ok(None);
         };
         let cx = &self.handle.cx;

@@ -18,6 +18,7 @@ pub enum BufferPageUpdate<'a> {
 
 pub(crate) struct Pages {
     pub stride: u64,
+    pub word: u32,
     size: u64,
     count: u32,
     budget: usize,
@@ -27,7 +28,7 @@ pub(crate) struct Pages {
 type Plan = Option<(Pages, Vec<Range<u64>>)>;
 
 impl Pages {
-    pub fn new(size: u64, stride: u64, budget: usize) -> Option<Self> {
+    pub fn new(size: u64, stride: u64, budget: usize, word: u32) -> Option<Self> {
         if stride == 0 || !stride.is_multiple_of(4) || budget == 0 {
             return None;
         }
@@ -35,6 +36,7 @@ impl Pages {
         (budget < count as usize).then_some(Self {
             size,
             stride,
+            word,
             count,
             budget,
             slots: BTreeMap::new(),

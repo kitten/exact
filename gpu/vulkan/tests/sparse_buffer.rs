@@ -6,7 +6,7 @@ use buffer_pages::{BufferPageUpdate::*, Pages};
 
 #[test]
 fn page_updates_preserve_slots_and_clear_only_new_bytes() {
-    let empty = Pages::new(196_612, 65_536, 2).unwrap();
+    let empty = Pages::new(196_612, 65_536, 2, 1.0f32.to_bits()).unwrap();
     let (first, clear) = empty.plan(Replace(&[1..3])).unwrap().unwrap();
     assert_eq!(clear, [65536..196608]);
     let initial = first.binds_except(&empty);
@@ -39,6 +39,7 @@ fn page_updates_preserve_slots_and_clear_only_new_bytes() {
         .unwrap()
         .unwrap();
     assert_eq!(clear, [196608..196612]);
+    assert_eq!(next.word, 1.0f32.to_bits());
     let old = first.binds_except(&next);
     let new = next.binds_except(&first);
     assert_eq!(old.len(), 1);
@@ -50,8 +51,8 @@ fn page_updates_preserve_slots_and_clear_only_new_bytes() {
     let (retired, clear) = next.plan(Replace(&[])).unwrap().unwrap();
     assert!(clear.is_empty());
     assert!(retired.plan(Replace(&[])).unwrap().is_none());
-    assert!(Pages::new(65536, 65536, 1).is_none());
-    assert!(Pages::new(65540, 65536, 0).is_none());
+    assert!(Pages::new(65536, 65536, 1, 0).is_none());
+    assert!(Pages::new(65540, 65536, 0, 0).is_none());
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -75,20 +76,32 @@ fn sparse_storage_retains_and_clears_pages_across_submissions() {
         size: 1024 * 1024,
         usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
     };
-    let dense = Handle::new(1, 1);
-    assert_eq!(
-        device.create_sparse_buffer(dense, desc.clone(), 0).unwrap(),
-        None
-    );
-    assert!(device.update_buffer_pages(dense, Replace(&[])).is_err());
     let stride = device
         .sparse_buffer_page_size(&desc)
         .unwrap()
         .expect("requires strict sparse buffers");
-    desc.size = 2 * stride + 4;
+    desc.size = 2 * stride + 7;
+    let word = 1.0f32.to_bits();
+    let init = AtlasInit::Word(word);
+    let dense = Handle::new(1, 1);
+    assert_eq!(
+        device
+            .create_sparse_buffer_with_init(dense, desc.clone(), 0, init)
+            .unwrap(),
+        None
+    );
+    assert!(device.update_buffer_pages(dense, Replace(&[])).is_err());
+    let zero = Handle::new(3, 1);
+    assert_eq!(
+        device.create_sparse_buffer(zero, desc.clone(), 1).unwrap(),
+        Some(stride)
+    );
+    device.update_buffer_pages(zero, Replace(&[1..2])).unwrap();
     let h = Handle::new(2, 1);
     assert_eq!(
-        device.create_sparse_buffer(h, desc, 2).unwrap(),
+        device
+            .create_sparse_buffer_with_init(h, desc, 2, init)
+            .unwrap(),
         Some(stride)
     );
     assert_eq!(
@@ -115,18 +128,19 @@ fn sparse_storage_retains_and_clears_pages_across_submissions() {
     device.submit(SubmissionId(1), &frame);
     assert_eq!(device.poll()[0].body, ReplyBody::Committed);
 
-    let read = Frame {
-        commands: (0u32..3)
-            .map(|i| Command::ReadBuffer {
-                buffer: h,
-                offset: u64::from(i) * stride,
-                size: 4,
-                into: i.into(),
-            })
-            .collect(),
-        bytes: vec![],
-    };
-    let check = |device: &mut VulkanDevice, id: u64, expected: [u32; 3]| {
+    let check = |device: &mut VulkanDevice, h: Handle<Buffer>, id: u64, expected: [u32; 3]| {
+        let read = Frame {
+            commands: (0u32..3)
+                .map(|i| Command::ReadBuffer {
+                    buffer: h,
+                    offset: u64::from(i) * stride,
+                    size: 4,
+                    into: i.into(),
+                })
+                .collect(),
+            bytes: vec![],
+        };
+
         let id = SubmissionId(id);
         device.submit(id, &read);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -148,7 +162,9 @@ fn sparse_storage_retains_and_clears_pages_across_submissions() {
             std::thread::yield_now();
         }
     };
-    check(&mut device, 2, [words[0], words[1], 0]);
+    check(&mut device, dense, 2, [word; 3]);
+    check(&mut device, zero, 3, [0; 3]);
+    check(&mut device, h, 4, [words[0], words[1], 0]);
     device
         .enqueue_buffer_pages(
             h,
@@ -158,7 +174,7 @@ fn sparse_storage_retains_and_clears_pages_across_submissions() {
             },
         )
         .unwrap();
-    check(&mut device, 3, [0, words[1], 0]);
+    check(&mut device, h, 5, [0, words[1], word]);
     for i in 0..8 {
         let a = 2 * (i % 2);
         device
@@ -168,10 +184,10 @@ fn sparse_storage_retains_and_clears_pages_across_submissions() {
     device
         .update_buffer_pages(h, Replace(&[0..1, 1..2]))
         .unwrap();
-    check(&mut device, 4, [0, words[1], 0]);
+    check(&mut device, h, 6, [word, words[1], 0]);
     device.enqueue_buffer_pages(h, Replace(&[])).unwrap();
     device.submit(
-        SubmissionId(5),
+        SubmissionId(7),
         &Frame {
             commands: vec![Command::Destroy(Kind::Buffer, Handle::new(2, 1))],
             bytes: vec![],

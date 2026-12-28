@@ -29,6 +29,12 @@ impl VulkanAdapter {
         self.adapter.visibility.into()
     }
 
+    /// Whether compute can use atomic operations on R32Uint storage textures.
+    /// Sparse residency depends on the format and usages as well.
+    pub fn supports_image_atomic32(&self) -> bool {
+        self.adapter.image_atomic32
+    }
+
     /// Query geometry for the selected format and usage before device creation.
     pub fn atlas_tile_size(
         &self,
@@ -64,14 +70,15 @@ impl VulkanAdapter {
 impl Context {
     pub(crate) fn atlas_tile_size(
         &self,
-        desc: &TextureDesc,
+        format: Format,
+        usage: TextureUsage,
     ) -> std::result::Result<Size, AtlasFallback> {
         atlas_geometry(
             &self.instance.raw,
             self.physical,
             self.sparse_images,
-            desc.format,
-            desc.usage,
+            format,
+            usage,
         )
     }
 }
@@ -128,6 +135,7 @@ pub(super) struct Adapter {
     pub rate_2x2: bool,
     pub visibility: crate::VisibilityReduction,
     pub sampled_indexing: bool,
+    pub image_atomic32: bool,
     pub sparse_images: bool,
     pub sparse_buffer: bool,
     pub sparse_depth: Option<exact_gpu_device::Size>,
@@ -374,6 +382,10 @@ impl Adapter {
                 rate_2x2: rate.pipeline_fragment_shading_rate != 0
                     && rate::supports_2x2(instance, physical),
                 visibility,
+                image_atomic32: driver
+                    .get_physical_device_format_properties(physical, vk::Format::R32_UINT)
+                    .optimal_tiling_features
+                    .contains(vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC),
                 sparse_images,
                 sparse_buffer,
                 sparse_depth: atlas_geometry(

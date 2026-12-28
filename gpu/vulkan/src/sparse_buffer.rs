@@ -36,7 +36,21 @@ impl<M: Mode> GraphicsQueue<M> {
         desc: BufferDesc,
         budget: usize,
     ) -> Result<Option<u64>, String> {
+        self.create_sparse_buffer_with_init(handle, desc, budget, AtlasInit::Zero)
+    }
+
+    /// Fill newly mapped pages with a repeated word. Retained pages keep
+    /// their contents and holes still read as zero. A dense fallback receives
+    /// the same word across the whole allocation, including its final padding.
+    pub fn create_sparse_buffer_with_init(
+        &mut self,
+        handle: Handle<Buffer>,
+        desc: BufferDesc,
+        budget: usize,
+        init: AtlasInit,
+    ) -> Result<Option<u64>, String> {
         self.heed();
+        let word = init.word();
         let frame = Frame {
             commands: vec![Command::CreateBuffer(handle, desc.clone())],
             bytes: vec![],
@@ -54,7 +68,7 @@ impl<M: Mode> GraphicsQueue<M> {
         } else {
             self.cx
                 .sparse_storage(size, usage)
-                .and_then(|b| b.map_or(Ok(None), |b| b.allocate(budget)))
+                .and_then(|b| b.map_or(Ok(None), |b| b.allocate(budget, word)))
                 .map_err(|e| self.stopped(0, e).reason)?
         };
         let key = (Kind::Buffer as u32, handle.index);
@@ -71,7 +85,7 @@ impl<M: Mode> GraphicsQueue<M> {
                 .map_err(|e| self.stopped(0, e).reason)?;
             let mut staged = Objects::default();
             staged.insert(key, Object::Buffer(Rc::new(buffer)));
-            self.atlas_work(&frame, staged, encode::Work::Commands)?;
+            self.atlas_work(&frame, staged, encode::Work::InitializeAtlas(word))?;
             self.wait_atlas()?;
             None
         };
@@ -132,6 +146,7 @@ impl<M: Mode> GraphicsQueue<M> {
                         serial,
                         wait,
                         index: handle.index,
+                        word: next.word,
                         clear,
                     },
                 )

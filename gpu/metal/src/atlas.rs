@@ -26,6 +26,7 @@ impl MetalDevice {
 
     /// Sparse geometry for this format and usage. Allocation can still select
     /// dense backing for a particular image size, heap budget or mip tail.
+    /// Automatic sparse heaps cannot back storage writes on Metal.
     pub fn atlas_tile_size(
         &self,
         format: Format,
@@ -79,24 +80,7 @@ impl MetalDevice {
             bytes: vec![],
         };
         let (changes, ..) = self.check(&frame).map_err(|r| r.reason)?;
-        let sparse = if budget == 0 {
-            Err(AtlasFallback::Disabled)
-        } else {
-            self.atlas_tile_size(desc.format, desc.usage)
-                .and_then(|tile| {
-                    let count = u64::from(desc.size.width.div_ceil(tile.width))
-                        * u64::from(desc.size.height.div_ceil(tile.height));
-                    if count <= budget as u64 {
-                        return Err(AtlasFallback::BudgetCoversImage);
-                    }
-                    ffi::native("create sparse atlas", || {
-                        let clear = ffi::atlas_clear(&self.raw, &self.zeros, tile, init)
-                            .map_err(|_| AtlasFallback::Allocation)?;
-                        ffi::sparse_atlas(&self.raw, &desc, budget, tile, clear)
-                    })
-                    .map_err(|_| AtlasFallback::Allocation)?
-                })
-        };
+        let sparse = self.allocate_sparse_atlas(&desc, init, budget);
         let backing = match &sparse {
             Ok((_, state)) => AtlasBacking::Sparse(state.residency.tile_size()),
             Err(reason) => AtlasBacking::Dense(*reason),
@@ -118,7 +102,7 @@ impl MetalDevice {
                 ));
             }
             let raw = ffi::texture(&self.raw, &desc, 1).ok_or("dense atlas allocation failed")?;
-            let clear = ffi::atlas_clear(&self.raw, &self.zeros, desc.size, init)?;
+            let clear = ffi::atlas_clear(&self.raw, &self.zeros, desc.size, desc.format, init)?;
             let t = TextureData {
                 layer_backed: false,
                 raw,
@@ -144,8 +128,31 @@ impl MetalDevice {
             Object::Texture(texture),
         );
         self.table.commit(changes);
-        self.count.allocations(1);
+        self.count.allocations(1 + u64::from(init.word() != 0));
         Ok(backing)
+    }
+
+    fn allocate_sparse_atlas(
+        &self,
+        desc: &TextureDesc,
+        init: AtlasInit,
+        budget: usize,
+    ) -> Result<(Obj<dyn MTLTexture>, ffi::SparseAtlas), AtlasFallback> {
+        if budget == 0 {
+            return Err(AtlasFallback::Disabled);
+        }
+        let tile = self.atlas_tile_size(desc.format, desc.usage)?;
+        let count = u64::from(desc.size.width.div_ceil(tile.width))
+            * u64::from(desc.size.height.div_ceil(tile.height));
+        if count <= budget as u64 {
+            return Err(AtlasFallback::BudgetCoversImage);
+        }
+        ffi::native("create sparse atlas", || {
+            let clear = ffi::atlas_clear(&self.raw, &self.zeros, tile, desc.format, init)
+                .map_err(|_| AtlasFallback::Allocation)?;
+            ffi::sparse_atlas(&self.raw, desc, budget, tile, clear)
+        })
+        .map_err(|_| AtlasFallback::Allocation)?
     }
 
     /// Replace the entire sparse working set. This maintenance operation waits
@@ -225,6 +232,10 @@ impl MetalDevice {
         if self.serial == u64::MAX {
             return Err("completion serial exhausted".into());
         }
+        let discarded = self
+            .discarded
+            .iter()
+            .position(|&key| key == (handle.index, 0));
         let cmd = ffi::native("update atlas", || -> Result<_, String> {
             let cmd = self
                 .queue
@@ -235,9 +246,12 @@ impl MetalDevice {
             }
             let remove = current.resident().difference(next.resident()).copied();
             let add = next.resident().difference(current.resident()).copied();
-            for (mode, delta) in [
-                (MTLSparseTextureMappingMode::Unmap, remove),
-                (MTLSparseTextureMappingMode::Map, add.clone()),
+            // Resource-state encoders do not track texture hazards. Reuse
+            // evicted pages only after unmapping, and clear only after mapping.
+            let serial = self.serial + 1;
+            for (mode, delta, event) in [
+                (MTLSparseTextureMappingMode::Unmap, remove, &atlas.unmap),
+                (MTLSparseTextureMappingMode::Map, add.clone(), &atlas.map),
             ] {
                 if delta.clone().next().is_none() {
                     continue;
@@ -247,15 +261,26 @@ impl MetalDevice {
                     .ok_or("atlas mapping unavailable")?;
                 ffi::map_tiles(&encoder, &t.raw, mode, delta);
                 encoder.endEncoding();
+                cmd.encodeSignalEvent_value(event, serial);
+                cmd.encodeWaitForEvent_value(event, serial);
             }
-            if add.clone().next().is_some() {
+            // Resolve a lazy discard on the retained intersection. A later
+            // full-image zero would erase the initial word of the new tiles.
+            let retained = discarded
+                .into_iter()
+                .flat_map(|_| current.resident().intersection(next.resident()))
+                .map(|&tile| (tile, &self.zeros));
+            let mut clear = retained
+                .chain(add.map(|tile| (tile, &atlas.clear)))
+                .peekable();
+            if clear.peek().is_some() {
                 let blit = cmd.blitCommandEncoder().ok_or("atlas clear unavailable")?;
-                for tile in add {
+                for (tile, buffer) in clear {
                     let rect = next.region(tile).unwrap();
                     let pitch =
                         (t.desc.format.row_bytes(rect.width) as usize).next_multiple_of(256);
                     ffi::TextureCopy {
-                        buffer: &atlas.clear,
+                        buffer,
                         offset: 0,
                         pitch,
                         texture: &t.raw,
@@ -272,6 +297,9 @@ impl MetalDevice {
         // A failed submit invalidates the whole generation, including this snapshot.
         *current = next;
         self.submit_atlas(cmd)?;
+        if let Some(i) = discarded {
+            self.discarded.swap_remove(i);
+        }
         Ok(AtlasEnqueue::Queued)
     }
 

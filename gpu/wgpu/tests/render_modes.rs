@@ -79,7 +79,9 @@ fn depth_precision_must_match_the_pipeline() {
     }
     let error = validate(&f, &table).unwrap_err();
     assert!(
-        error.reason.starts_with("pipeline depth mismatch"),
+        error
+            .reason
+            .starts_with("pipeline depth attachment mismatch"),
         "{error:?}"
     );
     assert!(matches!(

@@ -28,7 +28,7 @@ pub enum Model {
     RenderPass1,
     /// The executing driver without optional format features the tables let a device lack:
     /// blending of `R8_UNORM`, attachment use of `R16G16B16A16_SFLOAT`, vertex fetch of
-    /// `R32G32B32_SFLOAT` and linear filtering of `D32_SFLOAT`.
+    /// `R32G32B32_SFLOAT` and linear filtering of `D16_UNORM` and `D32_SFLOAT`.
     NarrowFormats,
 }
 

@@ -26,7 +26,7 @@ impl Context {
         if budget == 0 {
             return Ok(Err(AtlasFallback::Disabled));
         }
-        let tile = match self.atlas_tile_size(desc) {
+        let tile = match self.atlas_tile_size(desc.format, desc.usage) {
             Ok(tile) => tile,
             Err(reason) => return Ok(Err(reason)),
         };

@@ -539,20 +539,20 @@ impl<M: Mode> GraphicsQueue<M> {
         self.cx.visibility.into()
     }
 
+    /// Whether compute can use atomic operations on R32Uint storage textures.
+    pub fn supports_image_atomic32(&self) -> bool {
+        self.formats
+            .optimal(vk::Format::R32_UINT)
+            .contains(vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC)
+    }
+
     /// Query sparse geometry for the format and usages used at creation.
     pub fn atlas_tile_size(
         &self,
         format: Format,
         usage: TextureUsage,
     ) -> Result<Size, AtlasFallback> {
-        self.cx.atlas_tile_size(&TextureDesc {
-            format,
-            usage,
-            ..atlas_texture(Size {
-                width: 1,
-                height: 1,
-            })
-        })
+        self.cx.atlas_tile_size(format, usage)
     }
 
     /// Sparse Depth32Float tile geometry, in pixels, before allocating an image.

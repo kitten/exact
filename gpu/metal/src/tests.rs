@@ -1169,7 +1169,14 @@ fn depth_atlas_renders_samples_and_evicts() {
     };
     render(&mut d, 1, &draw);
     render(&mut d, 2, &sample);
-    assert_eq!(atlas_pixel(&mut d, texture, 3), [191; 4]);
+    let pixel = atlas_pixel(&mut d,texture,3);
+    if pixel != [191;4] {
+        let pixels=atlas_bytes(&mut d,h,12);
+        let offset=(64 * size.width as usize + 64) * 4;
+        let Object::Texture(t)=&d.resources[&(Kind::Texture as u32,h.index)] else {panic!()};
+        let heap=t.raw.heap().unwrap();
+        panic!("sample {pixel:?} at {tile:?}: depth {:?}, allocated {}, heap {} / {}",&pixels[offset..offset+4],MTLResource::allocatedSize(&*t.raw),heap.usedSize(),heap.size());
+    }
     commit(&mut d, 4, &copy(h, dense));
     let pixels = atlas_bytes(&mut d, dense, 5);
     let offset = (64 * size.width as usize + 64) * 4;
@@ -1225,8 +1232,10 @@ fn atlas_initializes_dense_and_new_sparse_tiles_with_exact_words() {
         assert_eq!(dense.len(), size.width as usize * size.height as usize * 4);
         assert!(
             dense
-                .chunks_exact(4)
-                .all(|pixel| pixel == word.to_le_bytes())
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == word.to_le_bytes())
         );
         let h = Handle::new(2 * i as u32 + 1, 1);
         let geometry = d.atlas_tile_size(format, desc.texture.usage);
@@ -1254,7 +1263,13 @@ fn atlas_initializes_dense_and_new_sparse_tiles_with_exact_words() {
             let bytes = atlas_bytes(&mut d, h, 10 * i as u64 + 2 + j as u64);
             let start = &bytes[..4];
             let end = &bytes[bytes.len() - 4..];
-            assert_eq!(start, if page == first { word } else { 0 }.to_le_bytes());
+            if start != if page == first {word} else {0}.to_le_bytes() {
+                let again = atlas_bytes(&mut d,h,31);
+                eprintln!("again {:?} other {:?} other2 {:?}",&again[..4],&bytes[4..8],&again[4..8]);
+            }
+            let Object::Texture(t)=&d.resources[&(Kind::Texture as u32,h.index)] else {panic!()};
+            let heap=t.raw.heap().unwrap();
+            assert_eq!(start, if page == first { word } else { 0 }.to_le_bytes(), "round {j} tile {tile:?} fmt {format:?} allocated {} heap {} / {}",MTLResource::allocatedSize(&*t.raw),heap.usedSize(),heap.size());
             assert_eq!(end, if page == last { word } else { 0 }.to_le_bytes());
         }
     }
@@ -1429,4 +1444,29 @@ fn atlas_maps_depth16_using_its_texel_width() {
     let bytes = atlas_bytes(&mut d, h, 1);
     assert_eq!(bytes.len(), 512 * 512 * 2);
     assert!(bytes.iter().all(|b| *b == 0));
+
+    let view = Handle::new(3, 1);
+    d.submit(
+        SubmissionId(2),
+        &frame(vec![
+            Command::CreateTextureView(view, h),
+            Command::BeginRenderPass(PassDesc {
+                pass: 0,
+                colors: vec![],
+                depth: Some(DepthAttachment {
+                    view,
+                    load: DepthLoad::Clear(Scalar::new(1.)),
+                    store: Store::Store,
+                }),
+                reads: vec![],
+            }),
+            Command::EndRenderPass,
+        ]),
+    );
+    assert!(d.poll().iter().any(|r| r.body == ReplyBody::Committed));
+    let bytes = atlas_bytes(&mut d, h, 3);
+    assert_eq!(&bytes[..2], &u16::MAX.to_le_bytes());
+    if backing.tile_size().is_some() {
+        assert_eq!(&bytes[bytes.len() - 2..], &[0; 2]);
+    }
 }

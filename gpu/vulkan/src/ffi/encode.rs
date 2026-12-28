@@ -50,7 +50,7 @@ impl Encoder {
         1
     }
 
-    pub fn zero_buffer(&self, buffer: &Buffer, bytes: std::ops::Range<u64>) {
+    pub fn fill_buffer(&self, buffer: &Buffer, bytes: std::ops::Range<u64>, word: u32) {
         native!(self.cx, Clear);
         // SAFETY: The range is four-byte aligned, bound and has transfer-destination usage.
         unsafe {
@@ -59,7 +59,7 @@ impl Encoder {
                 buffer.raw(),
                 bytes.start,
                 bytes.end - bytes.start,
-                0,
+                word,
             )
         };
     }

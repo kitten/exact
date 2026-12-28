@@ -2,6 +2,8 @@ use super::*;
 pub(crate) struct SparseAtlas {
     pub residency: AtlasResidency,
     pub clear: Obj<dyn MTLBuffer>,
+    pub unmap: Obj<dyn MTLEvent>,
+    pub map: Obj<dyn MTLEvent>,
     // Metal needs the heap for subsequent tile mappings, even after texture creation.
     _heap: Obj<dyn MTLHeap>,
 }
@@ -60,13 +62,14 @@ pub(crate) fn atlas_clear(
     device: &ProtocolObject<dyn MTLDevice>,
     zeros: &Obj<dyn MTLBuffer>,
     size: Size,
+    format: Format,
     init: AtlasInit,
 ) -> Result<Obj<dyn MTLBuffer>, String> {
     let word = init.word();
     if word == 0 {
         return Ok(zeros.clone());
     }
-    let len = tile_bytes(size, Format::R32Uint)
+    let len = tile_bytes(size, format)
         .ok_or("invalid atlas dimensions")?
         .min(zeros.length());
     let buffer = transfer::shared(device, len)?;
@@ -107,6 +110,8 @@ pub(crate) fn sparse_atlas(
             SparseAtlas {
                 residency: state,
                 clear,
+                unmap: device.newEvent().ok_or(AtlasFallback::Allocation)?,
+                map: device.newEvent().ok_or(AtlasFallback::Allocation)?,
                 _heap: storage,
             },
         ))

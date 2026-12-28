@@ -71,6 +71,7 @@ mod native {
         let shader = super::bake();
         let key = shader.reflection.key;
         let mut d = VulkanDevice::new(Capabilities::default()).unwrap();
+        assert!(d.supports_image_atomic32());
         // SAFETY: The pinned validator checked the exact words produced above.
         unsafe { d.register_shaders(vec![shader]) }.unwrap();
         let usage = TextureUsage::STORAGE_BINDING | TextureUsage::TEXTURE_BINDING;
