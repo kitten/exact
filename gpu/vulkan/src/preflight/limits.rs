@@ -11,7 +11,8 @@ const BINDING_ALIGNMENT: u64 = 256;
 /// call.
 #[derive(Default)]
 pub(crate) struct Formats {
-    pub(super) images: BTreeMap<(vk::Format, vk::ImageUsageFlags), vk::ImageFormatProperties>,
+    pub(super) images:
+        BTreeMap<(vk::Format, vk::ImageUsageFlags, vk::ImageType), vk::ImageFormatProperties>,
     pub(super) features: BTreeMap<vk::Format, vk::FormatProperties>,
 }
 
@@ -73,10 +74,18 @@ pub(crate) fn formats(cx: &ffi::Context) -> Formats {
             let (usage, needs) = chosen.fold((U::TRANSFER_DST, F::TRANSFER_DST), |(u, f), i| {
                 (u | usages[i].0, f | usages[i].1)
             });
-            if features.contains(needs)
-                && let Ok(limits) = cx.image_limits(format, usage)
-            {
-                formats.images.insert((format, usage), limits);
+            if !features.contains(needs) {
+                continue;
+            }
+            for ty in [vk::ImageType::TYPE_2D, vk::ImageType::TYPE_3D] {
+                if ty == vk::ImageType::TYPE_3D
+                    && usage.intersects(U::COLOR_ATTACHMENT | U::DEPTH_STENCIL_ATTACHMENT)
+                {
+                    continue;
+                }
+                if let Ok(limits) = cx.image_limits(format, usage, ty) {
+                    formats.images.insert((format, usage, ty), limits);
+                }
             }
         }
         for (att_usage, att_feat) in [
@@ -85,9 +94,11 @@ pub(crate) fn formats(cx: &ffi::Context) -> Formats {
         ] {
             let transient_usage = att_usage | U::TRANSIENT_ATTACHMENT;
             if features.contains(att_feat)
-                && let Ok(limits) = cx.image_limits(format, transient_usage)
+                && let Ok(limits) = cx.image_limits(format, transient_usage, vk::ImageType::TYPE_2D)
             {
-                formats.images.insert((format, transient_usage), limits);
+                formats
+                    .images
+                    .insert((format, transient_usage, vk::ImageType::TYPE_2D), limits);
             }
         }
     }
@@ -227,22 +238,13 @@ pub(super) fn layout_totals(
     let mut stages = [[0u32; 5]; 3];
     let mut layout = [0u32; 5];
     for entry in sets.iter().flat_map(|s| s.iter()) {
-        let class = match entry.kind {
-            BindingKind::Uniform => 0,
-            BindingKind::StorageRead | BindingKind::StorageReadWrite => 1,
-            BindingKind::Texture
-            | BindingKind::DepthTexture
-            | BindingKind::TextureHeap
-            | BindingKind::TextureArray
-            | BindingKind::TextureUnfilterable
-            | BindingKind::TextureUint => 2,
-            BindingKind::StorageTextureWriteRgba16Float
-            | BindingKind::StorageTextureWriteR32Float
-            | BindingKind::StorageTextureWriteR32Uint
-            | BindingKind::StorageTextureWriteRg16Float
-            | BindingKind::StorageTextureWriteR8Unorm
-            | BindingKind::StorageTextureWriteRgba8Unorm => 3,
-            BindingKind::Sampler | BindingKind::ComparisonSampler => 4,
+        let class = match cv::binding(entry.kind) {
+            vk::DescriptorType::UNIFORM_BUFFER => 0,
+            vk::DescriptorType::STORAGE_BUFFER => 1,
+            vk::DescriptorType::SAMPLED_IMAGE => 2,
+            vk::DescriptorType::STORAGE_IMAGE => 3,
+            vk::DescriptorType::SAMPLER => 4,
+            _ => unreachable!("unexpected descriptor type"),
         };
         let count = if entry.kind == BindingKind::TextureHeap {
             4
