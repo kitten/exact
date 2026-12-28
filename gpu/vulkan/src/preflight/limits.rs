@@ -54,6 +54,7 @@ pub(crate) fn formats(cx: &ffi::Context) -> Formats {
         Format::Rgba16Float,
         Format::Rg16Float,
         Format::R32Uint,
+        Format::R64Uint,
         Format::R32Float,
         Format::Astc4x4Unorm,
         Format::Astc4x4UnormSrgb,
@@ -64,6 +65,9 @@ pub(crate) fn formats(cx: &ffi::Context) -> Formats {
         Format::Bc7RgbaUnorm,
         Format::Bc7RgbaUnormSrgb,
     ] {
+        if format.is_atomic_image() && !cx.visibility.supports_image_atomic64() {
+            continue;
+        }
         let format = cv::format(format);
         // Only combinations the format's features allow are queried; others are unsupported.
         let properties = cx.format_features(format);

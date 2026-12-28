@@ -37,6 +37,7 @@ pub(crate) use pipelines::{Compiler, Dealt, Made};
 pub(crate) use present_draw::{PresentDrawer, PresentRotation, PresentTransient};
 #[cfg(test)]
 pub(crate) mod model;
+mod rate;
 mod render_pass;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 mod reopen;
@@ -78,6 +79,7 @@ pub(super) type Result<T> = std::result::Result<T, vk::Result>;
 pub(super) type Diagnostics = Mutex<Vec<String>>;
 
 struct Instance {
+    rate_entry: Option<&'static str>,
     program: Option<&'static crate::MeshProgram>,
     #[cfg(feature = "runtime-creation")]
     external: bool,
@@ -294,6 +296,7 @@ impl Instance {
             !m.contains("BestPractices-vkCreateInstance-specialuse-extension-debugging")
         });
         let mut instance = Self {
+            rate_entry: None,
             program: None,
             #[cfg(feature = "runtime-creation")]
             external: provider.is_some(),
@@ -365,6 +368,8 @@ pub(super) struct Context {
     counted: khr::draw_indirect_count::Device,
     pub(crate) mesh_api: Option<ext::mesh_shader::Device>,
     pub profile: Profile,
+    rate_2x2: bool,
+    pub visibility: crate::VisibilityReduction,
     pub sampled_indexing: bool,
     pub extended_storage: bool,
     pub properties: vk::PhysicalDeviceProperties,
@@ -567,6 +572,8 @@ impl Context {
             native_loss: Default::default(),
             physical: a.physical,
             profile: a.profile,
+            rate_2x2: a.rate_2x2,
+            visibility: a.visibility,
             sampled_indexing: a.sampled_indexing,
             extended_storage: a.extended_storage,
             properties: a.properties,
