@@ -202,8 +202,22 @@ pub(super) fn batch_end(
     mut end: usize,
     r: &Resources,
     select: Option<&Selection>,
+    discarded: &[(u32, u32)],
 ) -> usize {
     while let [Command::BeginComputePass(pass), tail @ ..] = &commands[end + 1..] {
+        // A read or write of discarded contents needs a defining clear
+        // outside this encoder. Unrelated attachments can stay discarded.
+        if !discarded.is_empty()
+            && pass.reads.iter().chain(&pass.writes).any(|h| {
+                let view = r.view_data(h.index);
+                let mips = view.base_mip..view.base_mip.saturating_add(view.mip_count);
+                discarded
+                    .iter()
+                    .any(|(texture, mip)| *texture == view.texture && mips.contains(mip))
+            })
+        {
+            break;
+        }
         let next = tail
             .iter()
             .position(|c| matches!(c, Command::EndComputePass))

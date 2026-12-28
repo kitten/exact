@@ -220,10 +220,10 @@ impl TilePipeline {
                         Some(Bound::Texture(t)) => Ok(&**t),
                         _ => Err("missing tile texture"),
                     };
-                    let mut ids = [texture(sources[0])?.gpuResourceID(); MAX_TEXTURES];
+                    let mut ids = [std::mem::MaybeUninit::uninit(); MAX_TEXTURES];
                     for (id, &s) in ids.iter_mut().zip(*sources) {
                         let t = texture(s)?;
-                        *id = t.gpuResourceID();
+                        id.write(t.gpuResourceID());
                         // Indirect references need explicit residency for the tile stage.
                         enc.useResource_usage_stages(
                             ProtocolObject::from_ref(t),
