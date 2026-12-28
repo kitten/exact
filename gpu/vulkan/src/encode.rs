@@ -718,7 +718,14 @@ fn copy(
 pub(super) enum Work {
     None,
     Surfaces,
-    NativePresent { tail: usize },
+    NativePresent {
+        tail: usize,
+    },
+    /// A slot reserved before the sparse binding was submitted.
+    Atlas {
+        serial: u64,
+        wait: Option<vk::Semaphore>,
+    },
     Commands,
 }
 
@@ -726,7 +733,7 @@ impl Work {
     pub(super) fn records_after_skipped_acquires(&self, frame: &Frame) -> bool {
         match *self {
             Self::NativePresent { tail } => frame.commands[tail..].iter().any(records_commands),
-            Self::Commands => true,
+            Self::Atlas { .. } | Self::Commands => true,
             Self::Surfaces | Self::None => false,
         }
     }

@@ -106,7 +106,12 @@ impl Drop for Memory {
 pub(crate) struct SparseDepth {
     pub pages: RefCell<crate::sparse::Pages>,
     unmapped: Owned<vk::Semaphore>,
-    bound: Owned<vk::Fence>,
+    bound: SparseCompletion,
+}
+
+enum SparseCompletion {
+    Queue(Owned<vk::Semaphore>),
+    Host(Owned<vk::Fence>),
 }
 
 pub(crate) struct Image {
