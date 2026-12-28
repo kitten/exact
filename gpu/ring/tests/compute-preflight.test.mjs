@@ -515,6 +515,16 @@ test('storage grants and block copies are checked before staging recorded and li
           assert.match(result.refusal.reason, /texture-formats-tier1/);
         }
       }
+      for (const name of ['CreateTexture', 'CreateMipTexture']) {
+        for (const format of ['Bgra8Unorm', 'Rgba8UnormSrgb', 'Bgra8UnormSrgb', 'Depth32Float']) {
+          const result = await submit([buffer, { ...texture, name, desc: {
+            ...texture.desc, usage: 32, format: { name: format },
+          } }]);
+          assert.equal(result.name, 'Refused');
+          assert.equal(result.refusal.command_index, 1);
+          assert.match(result.refusal.reason, /unsupported storage format/);
+        }
+      }
       const missingGrant = await submit([buffer, { ...texture, desc: { ...texture.desc, format: { name: 'Astc4x4Unorm' } } }]);
       assert.equal(missingGrant.name, 'Refused');
       assert.match(missingGrant.refusal.reason, /enable compression/);
