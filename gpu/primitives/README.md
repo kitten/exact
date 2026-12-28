@@ -36,7 +36,9 @@ and stable radix sorting. Scans write one packed prefix per input record.
 Sorting uses the selected field's low 1 to 32 bits and copies whole records.
 A scan visits each level of 128-lane blocks upward, propagates offsets
 through intermediate levels and adds each block's offset during scatter.
-Sorting repeats that sequence once per bit.
+Up to 128 records fit in one dispatch including scatter. Sorting repeats
+the scan once per bit. Compaction and sorting retain each selection bit
+with the local rank so scatter can skip a second key lookup.
 
 For `Operation::Reduce`, pass `device.capabilities()` as `granted`.
 Bake both `Kernel::Tree` and `Kernel::Subgroup` for targets with varying

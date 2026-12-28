@@ -171,7 +171,7 @@ impl Plan {
         let mut base = 0u32;
         let mut length = count;
         loop {
-            let parent = if levels.is_empty() && kernel != Kernel::Scan {
+            let parent = if levels.is_empty() && (kernel != Kernel::Scan || count <= LANES) {
                 0
             } else {
                 base.checked_add(length.max(1))
@@ -239,7 +239,9 @@ impl Plan {
                 for &level in levels[1..].iter().rev().skip(1) {
                     push(mode, argument + bit, 1, level);
                 }
-                push(mode, argument + bit, 2, levels[0]);
+                if count > LANES {
+                    push(mode, argument + bit, 2, levels[0]);
+                }
             }
             total
                 .checked_add(1)
