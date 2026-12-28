@@ -49,6 +49,7 @@ under `exact_baked_shaders`. The native tests in `tests/compute.rs` show
 registration and readback. Linux execution requires a Vulkan adapter and
 the pinned SPIRV-Tools 2025.1 validator.
 
-The one-dimensional dispatch limit is 65,535 groups of 128 records.
+Plans distribute groups of 128 records across rows of up to 65,535 groups.
+The record span, output and scratch offsets must each fit in 32-bit words.
 Check device buffer limits as well. Each plan allocates `scratch_bytes()`
 for intermediate values and 256 bytes of parameters per dispatch.

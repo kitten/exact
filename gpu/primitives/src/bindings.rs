@@ -144,10 +144,13 @@ impl Prepared {
         frame
             .commands
             .push(Command::SetComputePipeline(self.pipeline));
-        for &(group, x) in &self.groups {
+        for &(group, count) in &self.groups {
+            // Balance rows to leave fewer than one row of inactive groups.
+            let y = count.div_ceil(65_535);
+            let x = count.div_ceil(y);
             frame.commands.extend([
                 Command::SetComputeBindGroup(0, group),
-                Command::DispatchWorkgroups(x, 1, 1),
+                Command::DispatchWorkgroups(x, y, 1),
             ]);
         }
     }
