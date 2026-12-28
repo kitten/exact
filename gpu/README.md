@@ -213,3 +213,22 @@ operations and makes no promise about the number of lanes.
 Rebake Metal shaders that use compute subgroups before deploying the grant
 check. The bake records the requirement in the sealed manifest. Older
 manifests lack that information and decode as portable shaders.
+
+### Selecting Vulkan resources
+
+Query `storage_limits()` on the selected adapter or open queue. Size each
+allocation against `max_buffer_size` and each binding against
+`max_storage_buffer_binding_size`. Partitioning one stage into smaller
+descriptor windows leaves the range bound by other stages unchanged.
+Check every stage, its offset alignment and the combined layout.
+
+Use `atomic_capabilities()` to select a buffer or image shader before
+registration. Keep a 32-bit path for adapters without 64-bit atomics.
+`depth_atlas_tile_size()` estimates the tile budget before allocation.
+The result of `create_depth_atlas` is authoritative for the requested extent.
+
+`VulkanAdapter::with_mesh_program_for_shader` pairs the portable draw and
+grid producer with their respective shader keys. The native storage group
+still needs a distinct layout because descriptor sets precede pipeline
+selection. The replacement producer must preserve the portable workgroup
+size. The application supplies trusted modules and valid grid bounds.

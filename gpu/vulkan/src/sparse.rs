@@ -14,6 +14,18 @@ pub fn supported(
         && queue.contains(vk::QueueFlags::SPARSE_BINDING)
 }
 
+/// The atlas maps depth blocks only. Metadata needs a separate opaque binding.
+pub fn tile_size(formats: &[vk::SparseImageFormatProperties]) -> Option<Size> {
+    let [props] = formats else { return None };
+    let vk::Extent3D {
+        width,
+        height,
+        depth,
+    } = props.image_granularity;
+    (props.aspect_mask == vk::ImageAspectFlags::DEPTH && width != 0 && height != 0 && depth == 1)
+        .then_some(Size { width, height })
+}
+
 pub struct Pages {
     pub state: AtlasResidency,
     slots: BTreeMap<AtlasTile, usize>,
@@ -29,14 +41,10 @@ impl Pages {
     ) -> Option<Self> {
         // Separate metadata and opaque mip tails require additional bindings.
         let [req] = requirements else { return None };
-        let props = req.format_properties;
-        if props.aspect_mask != vk::ImageAspectFlags::DEPTH || req.image_mip_tail_first_lod == 0 {
+        if req.image_mip_tail_first_lod == 0 {
             return None;
         }
-        let tile = Size {
-            width: props.image_granularity.width,
-            height: props.image_granularity.height,
-        };
+        let tile = tile_size(&[req.format_properties])?;
         let state = AtlasResidency::new(size, tile, budget).ok()?;
         let count = u64::from(size.width.div_ceil(tile.width))
             * u64::from(size.height.div_ceil(tile.height));

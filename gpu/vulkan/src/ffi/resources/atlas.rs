@@ -8,7 +8,7 @@ impl Context {
         desc: &TextureDesc,
         budget: usize,
     ) -> std::result::Result<Option<Image>, Error> {
-        if !self.sparse_depth || budget == 0 {
+        if self.sparse_depth.is_none() || budget == 0 {
             return Ok(None);
         }
         let info = vk::ImageCreateInfo::default()
@@ -23,23 +23,6 @@ impl Context {
             .usage(crate::convert::texture_usage(desc, false));
         // SAFETY: Query the selected adapter with the exact sparse image flags and usage.
         let limits = unsafe {
-            let formats = self
-                .instance
-                .raw
-                .get_physical_device_sparse_image_format_properties(
-                    self.physical,
-                    info.format,
-                    info.image_type,
-                    info.samples,
-                    info.usage,
-                    info.tiling,
-                );
-            if !formats
-                .iter()
-                .any(|p| p.aspect_mask == vk::ImageAspectFlags::DEPTH)
-            {
-                return Ok(None);
-            }
             self.instance
                 .raw
                 .get_physical_device_image_format_properties(

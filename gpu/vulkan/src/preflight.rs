@@ -381,7 +381,9 @@ impl<'a> Preflight<'a> {
             }
             CreateRenderPipeline(h, d) => {
                 let minimums = self.pipeline(d, &view)?;
-                if let Some(program) = self.cx.mesh_program()
+                if let Some(selection) = self.cx.mesh_selection()
+                    && let Some(shader) = self.shader(d.shader.index)
+                    && let Some(program) = selection.draw(shader.artifact.reflection.key)
                     && arena(self.frame, d.vertex_entry)? == program.vertex.as_bytes()
                 {
                     if let Some(storage) = program.storage {

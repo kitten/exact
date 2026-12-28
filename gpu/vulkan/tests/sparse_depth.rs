@@ -68,3 +68,34 @@ fn sparse_depth_reuses_only_evicted_slots_and_rejects_opaque_bindings() {
     assert_eq!(all[1].memory_offset, 0);
     assert!(empty.binds_except(&next).is_empty());
 }
+
+#[test]
+fn depth_tile_geometry_needs_one_nonempty_depth_aspect() {
+    let tile = vk::Extent3D {
+        width: 128,
+        height: 64,
+        depth: 1,
+    };
+    let depth = vk::SparseImageFormatProperties::default()
+        .aspect_mask(vk::ImageAspectFlags::DEPTH)
+        .image_granularity(tile);
+    let metadata = depth.aspect_mask(vk::ImageAspectFlags::METADATA);
+    assert_eq!(
+        sparse::tile_size(&[depth]),
+        Some(Size {
+            width: 128,
+            height: 64
+        })
+    );
+    assert_eq!(sparse::tile_size(&[]), None);
+    assert_eq!(sparse::tile_size(&[depth, metadata]), None);
+    assert_eq!(sparse::tile_size(&[metadata]), None);
+    assert_eq!(
+        sparse::tile_size(&[depth.image_granularity(tile.width(0))]),
+        None
+    );
+    assert_eq!(
+        sparse::tile_size(&[depth.image_granularity(tile.depth(2))]),
+        None
+    );
+}

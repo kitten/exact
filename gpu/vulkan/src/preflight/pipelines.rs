@@ -218,6 +218,24 @@ impl Preflight<'_> {
             "Vulkan compute shader missing OpExecutionMode LocalSize; fix: rebake compute shader",
         )?;
         check_compute_workgroup_size(local_size, limits)?;
+        // Validate the same module that staging will submit, including its
+        // reflected buffer sizes. The portable dispatch still defines the grid.
+        let position = if let Some(replacement) = self
+            .cx
+            .mesh_selection()
+            .and_then(|s| s.producer(shader.artifact.reflection.key, name))
+        {
+            let i = reflected
+                .iter()
+                .position(|e| e.stage == Stages::Compute && e.name.as_bytes() == replacement)
+                .ok_or("missing replacement compute shader")?;
+            if shader.local_sizes[i] != Some(local_size) {
+                return Err("mesh producer workgroup size differs from the portable entry".into());
+            }
+            i
+        } else {
+            position
+        };
         let entry = &reflected[position];
         let groups = view.layout(&desc.layout)?;
         for b in &entry.bindings {

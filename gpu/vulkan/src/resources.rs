@@ -1201,13 +1201,10 @@ impl<M: Mode> GraphicsQueue<M> {
                     let layout = r.pipeline_layout(d.layout.index).clone();
                     let shader = r.shader(d.shader.index);
                     let name = arena(frame, d.entry).map_err(|e| fail(e.into()))?;
-                    let name = if let Some((from, to)) = cx.mesh_program().and_then(|p| p.compute)
-                        && name == from.as_bytes()
-                    {
-                        to.as_bytes()
-                    } else {
-                        name
-                    };
+                    let name = cx
+                        .mesh_selection()
+                        .and_then(|s| s.producer(shader.artifact.reflection.key, name))
+                        .unwrap_or(name);
                     let reflected = &shader.artifact.reflection.entries;
                     let idx = reflected
                         .iter()
