@@ -254,9 +254,9 @@ impl Build {
                 BindingResource::Texture(v)
             }
             #[cfg(not(target_arch = "wasm32"))]
-            BindingKind::StorageTextureAtomicR64Uint => {
+            BindingKind::StorageTextureAtomicR64Uint | BindingKind::StorageTextureAtomicR32Uint => {
                 let (_, v) = self.texture(
-                    Format::R64Uint,
+                    entry.kind.storage_format().unwrap(),
                     TextureUsage::STORAGE_BINDING,
                     SampleCount::One,
                     0,

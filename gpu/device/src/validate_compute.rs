@@ -16,6 +16,8 @@ impl BindingKind {
             | BindingKind::StorageTextureArrayWriteR32Float
             | BindingKind::StorageTextureWriteR32Float => Some(Format::R32Float),
             #[cfg(not(target_arch = "wasm32"))]
+            BindingKind::StorageTextureAtomicR32Uint => Some(Format::R32Uint),
+            #[cfg(not(target_arch = "wasm32"))]
             BindingKind::StorageTextureAtomicR64Uint => Some(Format::R64Uint),
             BindingKind::StorageTextureWriteR32Uint => Some(Format::R32Uint),
             BindingKind::StorageTextureWriteRg16Float => Some(Format::Rg16Float),

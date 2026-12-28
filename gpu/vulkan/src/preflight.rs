@@ -349,6 +349,16 @@ impl<'a> Preflight<'a> {
                         }
                         BindingResource::Texture(v) => {
                             let desc = view.attachment(&v)?;
+                            if kind == BindingKind::StorageTextureAtomicR32Uint
+                                && !self
+                                    .formats
+                                    .optimal(vk::Format::R32_UINT)
+                                    .contains(vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC)
+                            {
+                                return Err(
+                                    "Vulkan R32Uint storage image atomics unavailable".into()
+                                );
+                            }
                             if desc.samples != SampleCount::One
                                 || desc.format.is_depth() != (kind == BindingKind::DepthTexture)
                             {

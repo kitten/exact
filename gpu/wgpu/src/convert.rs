@@ -174,7 +174,8 @@ pub(crate) fn binding(b: &d::BindingLayout) -> wgpu::BindGroupLayoutEntry {
                 multisampled: false,
             },
             #[cfg(not(target_arch = "wasm32"))]
-            d::BindingKind::StorageTextureAtomicR64Uint => {
+            d::BindingKind::StorageTextureAtomicR64Uint
+            | d::BindingKind::StorageTextureAtomicR32Uint => {
                 unreachable!("atomic image refused by check_limits")
             }
             d::BindingKind::StorageTexture3dWriteRgba16Float
