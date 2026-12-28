@@ -650,6 +650,31 @@ impl<'a> Validator<'a> {
                 self.pass_extent = None;
                 self.pass_reads.clear();
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            CopyBlockRegion {
+                source,
+                offset,
+                bytes_per_row,
+                target,
+                region,
+                layer,
+                mip,
+            } => {
+                let format = self.write_region(target, region, *layer, *mip)?.format;
+                let row = format.row_bytes(region.width);
+                require(
+                    format.is_compressed()
+                        && offset.is_multiple_of(u64::from(format.bytes_per_block()))
+                        && bytes_per_row.is_multiple_of(256)
+                        && u64::from(*bytes_per_row) >= row,
+                    "compressed block copy requires a block-aligned offset and complete 256-byte aligned rows",
+                )?;
+                let len = u64::from(format.block_rows(region.height) - 1)
+                    * u64::from(*bytes_per_row)
+                    + row;
+                self.table
+                    .buffer(source, BufferUsage::COPY_SRC, *offset, len)?;
+            }
             CopyBlocks { source, target } => {
                 let d = self.table.texture(target)?;
                 let row = d.format.row_bytes(d.size.width);

@@ -56,6 +56,12 @@ impl WgpuDevice {
         let mut textures = BTreeMap::new();
         for (index, c) in frame.commands.iter().enumerate() {
             let refused = match c {
+                #[cfg(not(target_arch="wasm32"))]
+                Command::CreateTexture(_,d) | Command::CreateMipTexture(_,d,_) if d.format.is_atomic_image() => Some("R64Uint requires Vulkan".into()),
+                #[cfg(not(target_arch="wasm32"))]
+                Command::CreateBindGroupLayout(_,entries) if entries.iter().any(|b|b.kind==BindingKind::StorageTextureAtomicR64Uint) => Some("64-bit image atomics require Vulkan".into()),
+                #[cfg(not(target_arch="wasm32"))]
+                Command::CopyBlockRegion { .. } => Some("block copies require native Metal or Vulkan".into()),
                 Command::CopyBlocks { .. } => Some("block copies require native Metal or Vulkan".into()),
                 Command::CreateBindGroupLayout(_, entries) if entries.iter().any(|b| b.kind == BindingKind::TextureHeap) =>
                     Some("texture heaps require native Metal or Vulkan".into()),

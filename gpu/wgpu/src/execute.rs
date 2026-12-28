@@ -583,7 +583,11 @@ impl WgpuDevice {
                 let (texture, desc) = &self.resources.textures[&h.index];
                 self.copy_out(texture, desc, *id, index);
             }
-            CopyBlocks { .. } => unreachable!("native block copy refused by check_limits"),
+            #[cfg(not(target_arch = "wasm32"))]
+            CopyBlockRegion { .. } => unreachable!("native block copy refused by check_limits"),
+            CopyBlocks { .. } => {
+                unreachable!("native block copy refused by check_limits")
+            }
             CopyTexture {
                 source,
                 region: r,
