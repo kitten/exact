@@ -1,7 +1,7 @@
 //! Queue joins use physical resources. Different views and slices can alias.
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Resource {
     Texture(u32),
     Buffer(usize),
@@ -18,6 +18,17 @@ struct Access {
 }
 
 impl Access {
+    fn compact(&mut self) {
+        // Long compute passes often bind the same scratch buffers on every
+        // dispatch. Keep small lists linear and avoid a second allocation.
+        for resources in [&mut self.reads, &mut self.writes] {
+            if resources.len() > 8 {
+                resources.sort_unstable();
+                resources.dedup();
+            }
+        }
+    }
+
     fn conflicts(&self, other: &Self) -> bool {
         self.writes
             .iter()
@@ -86,6 +97,7 @@ impl Access {
                 _ => {}
             }
         }
+        self.compact();
     }
 }
 
@@ -207,6 +219,25 @@ pub(super) fn batch_end(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_dispatches_preserve_distinct_accesses() {
+        let mut access = Access {
+            reads: [Resource::Buffer(7), Resource::Texture(7)].repeat(160),
+            writes: [Resource::Buffer(7), Resource::Buffer(8)].repeat(160),
+        };
+        access.compact();
+        assert_eq!(access.reads.len(), 2);
+        assert_eq!(access.writes.len(), 2);
+        assert!(access.conflicts(&Access {
+            reads: vec![Resource::Buffer(8)],
+            ..Default::default()
+        }));
+        assert!(!access.conflicts(&Access {
+            reads: vec![Resource::Texture(7)],
+            ..Default::default()
+        }));
+    }
 
     #[test]
     fn shared_reads_overlap_but_either_writer_joins() {
