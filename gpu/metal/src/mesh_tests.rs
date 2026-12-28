@@ -199,6 +199,7 @@ mod metal_tool;
 // Mesh stages require Metal 3.0, beyond the portable shader bake's dialect.
 // Compile only when running the mesh tests, once per process.
 fn native_programs() -> &'static [MeshProgram] {
+    static LIBRARY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     static PROGRAMS: std::sync::OnceLock<[MeshProgram; 1]> = std::sync::OnceLock::new();
     PROGRAMS.get_or_init(|| {
         let tmp = archive::Scratch::create(&std::env::temp_dir()).unwrap();
@@ -217,7 +218,7 @@ fn native_programs() -> &'static [MeshProgram] {
         )
         .unwrap();
         [MeshProgram {
-            library: std::fs::read(out).unwrap().leak(),
+            library: LIBRARY.get_or_init(|| std::fs::read(out).unwrap()),
             ..NATIVE
         }]
     })
@@ -247,7 +248,7 @@ fn variant() -> BakedMetalVariant {
 }
 
 /// A device with `programs` registered, or `None` where Metal has no mesh stages.
-fn mesh_device(programs: &'static [MeshProgram]) -> Option<MetalDevice> {
+fn mesh_device(programs: impl FnOnce() -> &'static [MeshProgram]) -> Option<MetalDevice> {
     let optional = Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::MULTI_DRAW_INDIRECT_COUNT;
     let supported = MetalDevice::supported_capabilities().unwrap();
     let mut device = MetalDevice::new(Capabilities(supported.0 & optional.0)).unwrap();
@@ -258,7 +259,7 @@ fn mesh_device(programs: &'static [MeshProgram]) -> Option<MetalDevice> {
     let key = variant.key;
     device.register_shaders(vec![variant]).unwrap();
     // SAFETY: a library Metal accepts holds the functions and bindings NATIVE names.
-    assert!(unsafe { device.set_mesh_programs_for_shader(key, key, programs) });
+    assert!(unsafe { device.set_mesh_programs_for_shader(key, key, programs()) });
     Some(device)
 }
 
@@ -458,7 +459,7 @@ fn outcome(replies: Vec<Reply>) -> Result<(), Refusal> {
 #[test]
 fn mesh_preflight_refuses_invalid_draws_before_staging() {
     use Command::*;
-    let Some(mut device) = mesh_device(native_programs()) else {
+    let Some(mut device) = mesh_device(native_programs) else {
         return;
     };
     let indirect = |buffer| DrawIndirect(h(buffer), 0);
@@ -587,7 +588,7 @@ fn mesh_preflight_refuses_invalid_draws_before_staging() {
 
 #[test]
 fn mesh_pipeline_reflects_but_does_not_build_its_portable_functions() {
-    let Some(mut device) = mesh_device(native_programs()) else {
+    let Some(mut device) = mesh_device(native_programs) else {
         return;
     };
     #[cfg(debug_assertions)]
@@ -631,7 +632,7 @@ fn mesh_pipeline_reflects_but_does_not_build_its_portable_functions() {
 
 #[test]
 fn archive_holds_portable_pipelines_and_loads_beside_mesh_pipelines() {
-    let Some(mut device) = mesh_device(native_programs()) else {
+    let Some(mut device) = mesh_device(native_programs) else {
         return;
     };
     if !device.raw.supportsFamily(MTLGPUFamily::Metal3) {
@@ -640,7 +641,7 @@ fn archive_holds_portable_pipelines_and_loads_beside_mesh_pipelines() {
     let frame = setup(&[("vs_mesh", "fs"), ("vs_portable", "fs")]);
     device.install_binary_archive(None).unwrap();
     submit(&mut device, 1, &frame).unwrap();
-    let mut warm = mesh_device(native_programs()).unwrap();
+    let mut warm = mesh_device(native_programs).unwrap();
     assert_eq!(device.hand_archive_to(&mut warm), 1);
     submit(&mut warm, 1, &frame).unwrap();
     // The archive refuses a pipeline it lacks, so the frame above hit it.
@@ -658,7 +659,7 @@ fn earliest_refusal_wins_between_portable_and_mesh_pipelines() {
         library: &[1],
         ..NATIVE
     }];
-    let Some(mut device) = mesh_device(BROKEN) else {
+    let Some(mut device) = mesh_device(|| BROKEN) else {
         return;
     };
     // Metal refuses the portable pipeline in its completion: nothing writes the fragment's input.

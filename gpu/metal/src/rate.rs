@@ -76,6 +76,53 @@ impl MetalDevice {
         Ok(physical)
     }
 
+    /// Map a top-left-relative logical pixel position through this pass's
+    /// rate map. The result is in physical fragments, before normalization.
+    pub fn rasterization_screen_to_physical(
+        &self,
+        pass: u32,
+        point: [f32; 2],
+    ) -> Result<[f32; 2], String> {
+        self.rate_coordinates(pass, point, ffi::RateSpace::Screen)
+    }
+
+    /// Map a physical fragment position back to logical screen pixels.
+    /// Both coordinate systems include the outer edges of their extent.
+    pub fn rasterization_physical_to_screen(
+        &self,
+        pass: u32,
+        point: [f32; 2],
+    ) -> Result<[f32; 2], String> {
+        self.rate_coordinates(pass, point, ffi::RateSpace::Physical)
+    }
+
+    fn rate_coordinates(
+        &self,
+        pass: u32,
+        point: [f32; 2],
+        from: ffi::RateSpace,
+    ) -> Result<[f32; 2], String> {
+        if self.lost {
+            return Err("recover the Metal device before querying rate maps".into());
+        }
+        let map = self
+            .rate_maps
+            .get(&pass)
+            .ok_or("bind a Metal rate map to this pass first")?;
+        let extent = match from {
+            ffi::RateSpace::Screen => map.screen,
+            ffi::RateSpace::Physical => map.physical,
+        };
+        if !(0.0..=extent.width as f32).contains(&point[0])
+            || !(0.0..=extent.height as f32).contains(&point[1])
+        {
+            return Err("use finite coordinates inside the rate map's source extent".into());
+        }
+        ffi::native("map rasterization coordinates", || {
+            ffi::rate_coordinates(&map.raw, point, from)
+        })
+    }
+
     pub fn clear_rasterization_rate_map(&mut self, pass: u32) {
         self.rate_maps.remove(&pass);
     }
