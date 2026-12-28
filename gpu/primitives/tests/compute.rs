@@ -4,9 +4,25 @@ use exact_gpu_device::*;
 use exact_gpu_primitives::*;
 
 #[test]
+fn scatter_applies_the_last_block_offset() {
+    for (count, dispatches) in [(128, 2), (129, 3), (128 * 128, 3), (128 * 128 + 1, 5)] {
+        let records = Records::words(count);
+        for op in [
+            Operation::Exclusive,
+            Operation::Inclusive,
+            Operation::Compact { count_word: count },
+        ] {
+            assert_eq!(Plan::new(records, op, 0).unwrap().dispatches(), dispatches);
+        }
+        let sort = Plan::new(records, Operation::RadixSort { bits: 32 }, 0).unwrap();
+        assert_eq!(sort.dispatches(), dispatches * 32);
+    }
+}
+
+#[test]
 fn limits_and_aliases() {
     let plan = Plan::new(Records::words(128 * 128 + 1), Operation::Exclusive, 0).unwrap();
-    assert_eq!(plan.dispatches(), 6);
+    assert_eq!(plan.dispatches(), 5);
     assert_eq!(plan.scratch_bytes(), 4 * (16385 + 129 + 2 + 1));
     assert!(Plan::new(Records::words(u32::MAX), Operation::Inclusive, 0).is_err());
     assert!(Plan::new(Records::words(1 << 31), Operation::RadixSort { bits: 4 }, 0).is_err());
