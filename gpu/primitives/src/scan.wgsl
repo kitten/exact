@@ -2,7 +2,7 @@ var<workgroup> sums: array<u32, 256>;
 
 fn contribution(i: u32) -> u32 {
     if p.base != 0u { return scratch[p.base + i]; }
-    if p.operation >= 3u { return u32(zero_bit(record_index(i))); }
+    if p.operation >= 3u { return u32(zero_bit(i)); }
     let value = field(i);
     if p.operation == 2u { return u32(value != 0u); }
     return value;
@@ -35,7 +35,21 @@ fn run(@builtin(workgroup_id) id: vec3u, @builtin(num_workgroups) grid: vec3u,
         if i < p.count {
             let local = scratch[i];
             let rank = select(local, local >> 1u, p.operation >= 2u);
-            let offset = scratch[p.parent + group];
+            var offset = scratch[p.parent + group];
+            if ANCESTOR_READS {
+                // Each packed level follows the preceding level's local ranks.
+                var block = group;
+                var base = p.parent;
+                var length = (p.count - 1u) / 128u + 1u;
+                // A u32 count has at most five levels of seven bits each.
+                for (var level = 0u; level < 3u; level++) {
+                    if length <= 128u { break; }
+                    base += length;
+                    block /= 128u;
+                    offset += scratch[base + block];
+                    length = (length - 1u) / 128u + 1u;
+                }
+            }
             var total = 0u;
             if p.operation >= 3u { total = scratch[p.total]; }
             scatter(i, rank + offset, (local & 1u) != 0u, total);

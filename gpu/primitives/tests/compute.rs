@@ -20,9 +20,46 @@ fn scatter_applies_the_last_block_offset() {
         ] {
             assert_eq!(Plan::new(records, op, 0).unwrap().dispatches(), dispatches);
         }
-        let sort = Plan::new(records, Operation::RadixSort { bits: 32 }, 0).unwrap();
-        assert_eq!(sort.dispatches(), dispatches * 32);
     }
+}
+
+#[test]
+fn radix_strategy_costs_and_shapes() {
+    use RadixStrategy::*;
+    for (count, retained, ancestors) in [
+        (0, 1, 1),
+        (128, 1, 1),
+        (129, 3, 3),
+        (16_384, 3, 3),
+        (16_385, 5, 4),
+        (262_144, 5, 4),
+        (1_048_576, 5, 4),
+        (2_097_153, 7, 5),
+    ] {
+        let records = Records::words(count);
+        let default = Plan::new(records, Operation::RadixSort { bits: 32 }, 0).unwrap();
+        assert_eq!(default.kernel(), Kernel::Scan);
+        assert_eq!(default.dispatches(), 32 * retained);
+        for (strategy, kernel, per_bit) in [
+            (Retained, Kernel::Scan, retained),
+            (AncestorReads, Kernel::RadixAncestors, ancestors),
+            (DirectKeys, Kernel::RadixDirectKeys, retained),
+        ] {
+            let plan = Plan::radix_sort(records, 32, 0, strategy).unwrap();
+            assert_eq!(plan.kernel(), kernel);
+            assert_eq!(plan.dispatches(), 32 * per_bit);
+            assert_eq!(plan.scratch_bytes(), default.scratch_bytes());
+        }
+    }
+    let words = Records::words(1);
+    for strategy in [Retained, AncestorReads, DirectKeys] {
+        for bits in [0, 33] {
+            assert!(Plan::radix_sort(words, bits, 0, strategy).is_err());
+        }
+        assert!(Plan::radix_sort(Records { field: 1, ..words }, 1, 0, strategy).is_err());
+        assert!(Plan::radix_sort(words, 1, u32::MAX, strategy).is_err());
+    }
+    assert!(Plan::radix_sort(Records { stride: 2, ..words }, 1, 0, DirectKeys).is_err());
 }
 
 #[test]
@@ -81,7 +118,17 @@ fn validator() -> SpirvValidator {
 #[ignore = "requires SPIRV-Tools 2025.1"]
 fn vulkan_and_metal_bindings() {
     let validator = validator();
-    for kernel in [Kernel::Scan, Kernel::Tree, Kernel::Subgroup] {
+    let mut keys = Vec::new();
+    for kernel in [
+        Kernel::Scan,
+        Kernel::RadixAncestors,
+        Kernel::RadixDirectKeys,
+        Kernel::Tree,
+        Kernel::Subgroup,
+    ] {
+        let key = shader_key(kernel.wgsl()).unwrap();
+        assert!(!keys.contains(&key), "duplicate shader for {kernel:?}");
+        keys.push(key);
         let metal = translate_metal(kernel.wgsl(), &[]).unwrap();
         assert!(!metal.sources[0].contains("loop_bound"), "{kernel:?}");
         let vk = bake_vulkan(kernel.wgsl(), &[&[]], &validator).unwrap();
@@ -248,6 +295,10 @@ fn run(@builtin(local_invocation_index) i: u32) {
     }
 
     fn check(cases: Vec<(Plan, Vec<u32>, Vec<u32>)>, caps: Capabilities) {
+        check_at(cases, caps, 0);
+    }
+
+    fn check_at(cases: Vec<(Plan, Vec<u32>, Vec<u32>)>, caps: Capabilities, output_word: u32) {
         let source = cases[0].0.kernel().wgsl();
         let mut device = open(source, caps);
         let generation = device.generation();
@@ -310,7 +361,7 @@ fn run(@builtin(local_invocation_index) i: u32) {
                 Command::EndComputePass,
                 Command::ReadBuffer {
                     buffer: output,
-                    offset: 0,
+                    offset: u64::from(output_word) * 4,
                     size: result.len() as u64 * 4,
                     into: n as u64,
                 },
@@ -410,23 +461,58 @@ fn run(@builtin(local_invocation_index) i: u32) {
         ignore = "requires Vulkan and SPIRV-Tools 2025.1"
     )]
     fn stable_radix_partitions() {
-        let mut cases = vec![];
-        for (bits, count) in [(1, 389), (5, 389), (32, 389), (5, 77), (32, 128)] {
-            let records = Records {
-                start: 0,
-                stride: 2,
-                field: 1,
-                count,
-            };
-            let mut pairs: Vec<_> = (0..records.count)
-                .map(|i| [i, (i % 19).wrapping_mul(0x9e3779b9)])
-                .collect();
-            let input = pairs.iter().flatten().copied().collect();
-            pairs.sort_by_key(|pair| pair[1] & (u32::MAX >> (32 - bits)));
-            let plan = Plan::new(records, Operation::RadixSort { bits }, 0).unwrap();
-            cases.push((plan, input, pairs.into_iter().flatten().collect()));
+        use RadixStrategy::*;
+        for strategy in [Retained, AncestorReads, DirectKeys] {
+            let mut cases = vec![];
+            for (bits, count) in [
+                (1, 389),
+                (5, 389),
+                (32, 389),
+                (5, 77),
+                (7, 127),
+                (32, 128),
+                (9, 129),
+                (13, 16_385),
+            ]
+            .into_iter()
+            .chain((strategy == AncestorReads).then_some((1, 2_097_153)))
+            {
+                let keys: Vec<_> = (0..count)
+                    .map(|i: u32| i.wrapping_mul(0x9e3779b9))
+                    .collect();
+                let mask = u32::MAX >> (32 - bits);
+                let words = Records {
+                    start: 1,
+                    ..Records::words(count)
+                };
+                let mut input = vec![123];
+                input.extend(&keys);
+                let mut sorted = keys;
+                sorted.sort_by_key(|key| key & mask);
+                cases.push((
+                    Plan::radix_sort(words, bits, 2, strategy).unwrap(),
+                    input,
+                    sorted,
+                ));
+
+                if strategy != DirectKeys && count <= 16_385 {
+                    let records = Records {
+                        stride: 2,
+                        field: 1,
+                        ..words
+                    };
+                    let mut pairs: Vec<_> = (0..count)
+                        .map(|i| [i, (i % 19).wrapping_mul(0x9e3779b9)])
+                        .collect();
+                    let mut input = vec![123];
+                    input.extend(pairs.iter().flatten());
+                    pairs.sort_by_key(|pair| pair[1] & mask);
+                    let plan = Plan::radix_sort(records, bits, 2, strategy).unwrap();
+                    cases.push((plan, input, pairs.into_iter().flatten().collect()));
+                }
+            }
+            check_at(cases, Capabilities(0), 2);
         }
-        check(cases, Capabilities(0));
     }
 
     #[test]

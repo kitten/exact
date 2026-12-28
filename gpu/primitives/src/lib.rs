@@ -54,10 +54,24 @@ pub enum Operation {
     RadixSort { bits: u32 },
 }
 
+/// The scratch layout and low-bit ordering are identical across strategies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RadixStrategy {
+    /// Propagate block offsets before scatter and carry record indices.
+    #[default]
+    Retained,
+    /// Sum each block's ancestor offsets during scatter.
+    AncestorReads,
+    /// Carry the keys themselves. Requires one-word records.
+    DirectKeys,
+}
+
 /// Bake each needed module once and select its registered handle at setup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kernel {
     Scan,
+    RadixAncestors,
+    RadixDirectKeys,
     Tree,
     Subgroup,
 }
@@ -73,12 +87,25 @@ impl Kernel {
 
     #[cfg(not(exact_baked_shaders))]
     pub fn wgsl(self) -> &'static str {
+        macro_rules! scan {
+            ($ancestors:literal, $direct:literal) => {
+                concat!(
+                    "const ANCESTOR_READS = ",
+                    $ancestors,
+                    ";\n",
+                    "const DIRECT_KEYS = ",
+                    $direct,
+                    ";\n",
+                    include_str!("common.wgsl"),
+                    include_str!("radix.wgsl"),
+                    include_str!("scan.wgsl")
+                )
+            };
+        }
         match self {
-            Self::Scan => concat!(
-                include_str!("common.wgsl"),
-                include_str!("radix.wgsl"),
-                include_str!("scan.wgsl")
-            ),
+            Self::Scan => scan!(false, false),
+            Self::RadixAncestors => scan!(true, false),
+            Self::RadixDirectKeys => scan!(false, true),
             Self::Tree => concat!(
                 include_str!("common.wgsl"),
                 include_str!("tree.wgsl"),
@@ -119,6 +146,31 @@ impl Plan {
     /// The destination starts at output_word. Even empty arrays need a
     /// four-byte binding. The returned sizes include all leading offsets.
     pub fn new(records: Records, op: Operation, output_word: u32) -> Result<Self, &'static str> {
+        Self::build(records, op, output_word, RadixStrategy::Retained)
+    }
+
+    /// Stable ascending sort by the low 1..=32 bits of the selected field.
+    /// Bake the shader returned by `plan.kernel()` for the chosen strategy.
+    pub fn radix_sort(
+        records: Records,
+        bits: u32,
+        output_word: u32,
+        strategy: RadixStrategy,
+    ) -> Result<Self, &'static str> {
+        Self::build(
+            records,
+            Operation::RadixSort { bits },
+            output_word,
+            strategy,
+        )
+    }
+
+    fn build(
+        records: Records,
+        op: Operation,
+        output_word: u32,
+        strategy: RadixStrategy,
+    ) -> Result<Self, &'static str> {
         let Records {
             start,
             stride,
@@ -163,15 +215,22 @@ impl Plan {
                 Kernel::Subgroup
             }
             Operation::Reduce { .. } => Kernel::Tree,
+            Operation::RadixSort { .. } => match strategy {
+                RadixStrategy::Retained => Kernel::Scan,
+                RadixStrategy::AncestorReads => Kernel::RadixAncestors,
+                RadixStrategy::DirectKeys if stride == 1 => Kernel::RadixDirectKeys,
+                RadixStrategy::DirectKeys => return Err("use one-word records for direct keys"),
+            },
             _ => Kernel::Scan,
         };
+        let reduction = matches!(op, Operation::Reduce { .. });
         // Each level writes one total per block into the following level.
         // Only scans need space for the first level's per-record ranks.
         let mut levels = Vec::new();
         let mut base = 0u32;
         let mut length = count;
         loop {
-            let parent = if levels.is_empty() && (kernel != Kernel::Scan || count <= LANES) {
+            let parent = if levels.is_empty() && (reduction || count <= LANES) {
                 0
             } else {
                 base.checked_add(length.max(1))
@@ -216,16 +275,16 @@ impl Plan {
                 ],
             });
         };
-        let scratch_words = if kernel == Kernel::Scan {
-            let (passes, indices) = match op {
+        let scratch_words = if !reduction {
+            let (passes, items) = match op {
                 Operation::RadixSort { bits } => (
                     bits,
-                    count.checked_mul(2).ok_or("radix indices overflow u32")?,
+                    count.checked_mul(2).ok_or("radix items overflow u32")?,
                 ),
                 _ => (1, 0),
             };
             for bit in 0..passes {
-                // The last radix pass scatters records instead of indices.
+                // The last radix pass writes records to the destination.
                 let mode = if operation == 3 && bit + 1 == passes {
                     4
                 } else {
@@ -236,8 +295,10 @@ impl Plan {
                 }
                 // Scatter adds the block offset directly to the local rank.
                 // Only intermediate levels need a separate downward pass.
-                for &level in levels[1..].iter().rev().skip(1) {
-                    push(mode, argument + bit, 1, level);
+                if strategy != RadixStrategy::AncestorReads {
+                    for &level in levels[1..].iter().rev().skip(1) {
+                        push(mode, argument + bit, 1, level);
+                    }
                 }
                 if count > LANES {
                     push(mode, argument + bit, 2, levels[0]);
@@ -245,7 +306,7 @@ impl Plan {
             }
             total
                 .checked_add(1)
-                .and_then(|n| n.checked_add(indices))
+                .and_then(|n| n.checked_add(items))
                 .ok_or("scratch span overflows u32")?
         } else {
             for (i, &level) in levels.iter().enumerate() {

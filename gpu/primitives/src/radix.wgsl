@@ -1,16 +1,22 @@
-// Ping-pong indices after the scan hierarchy. Only the final partition
-// moves payload words, regardless of the record stride.
-fn indices(parity: u32) -> u32 {
+// Two arrays after the scan hierarchy alternate as input and output.
+fn items(parity: u32) -> u32 {
     return p.total + 1u + parity * p.count;
 }
 
-fn record_index(i: u32) -> u32 {
-    if p.argument == 0u { return i; }
-    return scratch[indices(p.argument & 1u) + i];
+// For one-word records the key is the entire payload. Carry it directly
+// to avoid gathering through a permutation on each subsequent bit.
+fn radix_item(i: u32) -> u32 {
+    if p.argument == 0u {
+        if DIRECT_KEYS { return field(i); }
+        return i;
+    }
+    return scratch[items(p.argument & 1u) + i];
 }
 
-fn zero_bit(index: u32) -> bool {
-    return ((field(index) >> p.argument) & 1u) == 0u;
+fn zero_bit(i: u32) -> bool {
+    var key = radix_item(i);
+    if !DIRECT_KEYS { key = field(key); }
+    return ((key >> p.argument) & 1u) == 0u;
 }
 
 fn copy_record(index: u32, rank: u32) {
@@ -20,12 +26,13 @@ fn copy_record(index: u32, rank: u32) {
 }
 
 fn radix_scatter(i: u32, zeros_before: u32, zero: bool, total: u32) {
-    let index = record_index(i);
+    let item = radix_item(i);
     let ones_before = i - zeros_before;
     let rank = select(total + ones_before, zeros_before, zero);
     if p.operation == 4u {
-        copy_record(index, rank);
+        if DIRECT_KEYS { dst[p.output + rank] = item; }
+        else { copy_record(item, rank); }
     } else {
-        scratch[indices(1u - (p.argument & 1u)) + rank] = index;
+        scratch[items(1u - (p.argument & 1u)) + rank] = item;
     }
 }
