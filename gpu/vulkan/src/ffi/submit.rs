@@ -17,13 +17,14 @@ impl Context {
         encoder: &Encoder,
         serial: u64,
         batch: &crate::present::Presentation,
+        sparse_wait: Option<vk::Semaphore>,
     ) -> std::result::Result<(), SubmitError> {
         let command = [encoder.cmd];
         let slot = self.fences[fence_slot(serial)];
         let count = batch.pictures.len();
         let mut s_waits = [vk::Semaphore::null(); 2];
         let mut s_sigs = [vk::Semaphore::null(); 3];
-        let s_stages = [vk::PipelineStageFlags::TRANSFER; 2];
+        let mut s_stages = [vk::PipelineStageFlags::TRANSFER; 2];
         let s_wvals = [0u64; 2];
         let mut s_svals = [0u64; 3];
         let (mut h_waits, mut h_stages, mut h_sigs, mut h_wvals, mut h_svals) =
@@ -34,6 +35,15 @@ impl Context {
                 s_waits[i] = p.wait;
                 s_sigs[i] = p.signal;
             }
+            // Atlas updates are internal submissions, never presentations.
+            let wait_count = if let Some(ready) = sparse_wait {
+                debug_assert!(count == 0 && has_tl);
+                s_waits[0] = ready;
+                s_stages[0] = vk::PipelineStageFlags::ALL_COMMANDS;
+                1
+            } else {
+                count
+            };
             let n = if has_tl {
                 s_sigs[count] = self.semaphore;
                 s_svals[count] = serial;
@@ -42,10 +52,10 @@ impl Context {
                 count
             };
             (
-                &s_waits[..count],
-                &s_stages[..count],
+                &s_waits[..wait_count],
+                &s_stages[..wait_count],
                 &s_sigs[..n],
-                &s_wvals[..count],
+                &s_wvals[..wait_count],
                 &s_svals[..n],
             )
         } else {
@@ -66,7 +76,7 @@ impl Context {
                 h_svals.as_slice(),
             )
         };
-        // SAFETY: The encoder belongs to this queue. Every wait has an acquisition and every
+        // SAFETY: The encoder belongs to this queue. Each wait follows an acquisition or sparse bind. Each
         // binary signal belongs to its acquired image. Only a retired fence slot is reset.
         unsafe {
             let info = vk::SubmitInfo::default()

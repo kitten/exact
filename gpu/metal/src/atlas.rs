@@ -110,6 +110,45 @@ impl MetalDevice {
         handle: Handle<Texture>,
         update: AtlasUpdate<'_>,
     ) -> Result<(), String> {
+        if self.flight.len() >= 3 {
+            self.wait_atlas(self.flight[0].serial)?;
+        }
+        self.enqueue_atlas_tiles(handle, update)?;
+        // Even an unchanged working set can still be waiting for an earlier enqueue.
+        let Some(flight) = self.flight.iter().rev().find(|f| f.atlas) else {
+            return Ok(());
+        };
+        self.wait_atlas(flight.serial)
+    }
+
+    fn wait_atlas(&mut self, serial: u64) -> Result<(), String> {
+        let result = ffi::native("wait for atlas", || {
+            self.event.waitUntilSignaledValue_timeoutMS(serial, 10_000)
+        });
+        if !matches!(result, Ok(true)) {
+            self.lose_device();
+            return Err("Metal atlas update failed or timed out".into());
+        }
+        self.reap_atlas()
+    }
+
+    fn reap_atlas(&mut self) -> Result<(), String> {
+        ffi::native("poll atlas", || self.reap(&mut None))??;
+        if self.lost {
+            return Err("device lost during atlas update".into());
+        }
+        Ok(())
+    }
+
+    /// Schedule mapping and zeroing before subsequent work on this device.
+    /// Poll as for normal submissions. At the in-flight limit, retry after
+    /// progress. A failed command buffer invalidates the device generation.
+    pub fn enqueue_atlas_tiles(
+        &mut self,
+        handle: Handle<Texture>,
+        update: AtlasUpdate<'_>,
+    ) -> Result<(), String> {
+        self.reap_atlas()?;
         if self.lost || handle.generation != self.generation() {
             return Err("atlas generation is no longer live".into());
         }
@@ -127,8 +166,15 @@ impl MetalDevice {
         let Some(next) = current.plan(update)? else {
             return Ok(());
         };
+        if self.flight.len() >= 3 {
+            return Err("atlas queue full; poll and retry".into());
+        }
+        let serial = self
+            .serial
+            .checked_add(1)
+            .ok_or("completion serial exhausted")?;
         let mut submitted = false;
-        let result = ffi::native("update atlas", || -> Result<(), String> {
+        let result = ffi::native("update atlas", || -> Result<_, String> {
             let cmd = self
                 .queue
                 .commandBuffer()
@@ -169,17 +215,35 @@ impl MetalDevice {
                 }
                 blit.endEncoding();
             }
+            cmd.encodeSignalEvent_value(ProtocolObject::from_ref(&*self.event), serial);
             submitted = true;
-            finish(&cmd)
+            cmd.commit();
+            Ok(cmd)
         })
         .and_then(|r| r);
-        if result.is_ok() {
-            *current = next;
-        } else if submitted {
-            // A failed command buffer may have applied only part of the delta.
-            self.lose_device();
+        match result {
+            Ok(cmd) => {
+                *current = next;
+                self.serial = serial;
+                self.count.command_buffers_created(1);
+                self.count.events_signaled(1);
+                self.flight.push_back(InFlight {
+                    atlas: true,
+                    serial,
+                    submission: SubmissionId(0),
+                    cmd,
+                    transfers: self.transfers_pool.pop().unwrap_or_default(),
+                });
+                Ok(())
+            }
+            Err(reason) => {
+                // A failed command buffer may have applied only part of the delta.
+                if submitted {
+                    self.lose_device();
+                }
+                Err(reason)
+            }
         }
-        result
     }
 }
 

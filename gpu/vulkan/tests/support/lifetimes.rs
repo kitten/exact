@@ -166,6 +166,47 @@ fn a_submit_that_fails_otherwise_releases_its_unsubmitted_work() {
 }
 
 #[test]
+#[ignore = "requires a Vulkan adapter with sparse depth"]
+fn sparse_bind_survives_failed_upload_submission() {
+    for timeline in [true, false] {
+        let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
+        let mut d = VulkanDevice::open(Capabilities::default(), validation, timeline).unwrap();
+        let Some(tile) = d.depth_atlas_tile_size() else {
+            return;
+        };
+        let size = Size {
+            width: tile.width * 4,
+            height: tile.height * 4,
+        };
+        let handle = Handle::new(0, 1);
+        if d.create_depth_atlas(handle, size, 1).unwrap().is_none() {
+            return;
+        }
+        let a = AtlasTile { x: 0, y: 0 };
+        let b = AtlasTile { x: 1, y: 0 };
+        d.enqueue_atlas_tiles(handle, AtlasUpdate::Replace(&[a]))
+            .unwrap();
+        d.set_atlas_tiles(handle, &[a]).unwrap();
+        assert!(d.flight.is_empty());
+        d.cx.trace.borrow_mut().faults =
+            vec![(Point::Submit, vk::Result::ERROR_OUT_OF_HOST_MEMORY, 1)];
+        assert!(
+            d.enqueue_atlas_tiles(handle, AtlasUpdate::Replace(&[b]))
+                .is_err()
+        );
+        assert!(d.loss.is_some() && d.flight.is_empty());
+        // Fence fallback completed the bind on the host. A queued bind
+        // still owns both its memory and the unconsumed binary signal.
+        assert_eq!(
+            d.cx.sparse_bind_pending.get(),
+            d.profile().completion != Path::Legacy
+        );
+        let messages = d.close_with_validation_messages().unwrap();
+        assert!(messages.is_empty(), "{}", messages.join("\n"));
+    }
+}
+
+#[test]
 fn a_pending_sparse_bind_alone_requires_queue_completion() {
     let mut d = open();
     if !d.flight.is_empty() {
