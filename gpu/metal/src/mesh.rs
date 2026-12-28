@@ -99,7 +99,9 @@ impl Programs {
 #[cfg(target_os = "macos")]
 impl MetalDevice {
     fn supports_mesh(&self) -> bool {
-        self.raw.supportsFamily(MTLGPUFamily::Apple7)
+        // Every mesh draw uses indirect grid arguments, introduced after
+        // the direct mesh shading API on Apple7.
+        self.raw.supportsFamily(MTLGPUFamily::Apple9)
     }
 
     pub(super) fn restore_mesh_programs(&mut self, previous: &Self) -> Result<(), String> {
@@ -299,6 +301,21 @@ impl MeshProgram {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mesh_registration_requires_indirect_arguments() {
+    let mut device = MetalDevice::new(Capabilities::default()).unwrap();
+    let indirect = device.raw.supportsFamily(MTLGPUFamily::Apple9);
+    // SAFETY: an empty registration supplies no native code.
+    assert_eq!(unsafe { device.set_mesh_programs(&[]) }, indirect);
+    let key = ShaderKey([0; 32]);
+    // SAFETY: the keyed registration is empty as well.
+    assert_eq!(
+        unsafe { device.set_mesh_programs_for_shader(key, key, &[]) },
+        indirect
+    );
 }
 
 #[cfg(all(test, target_os = "macos"))]
