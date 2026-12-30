@@ -19,6 +19,8 @@ fn compute_timestamps_and_transient_attachments_on_vulkan() {
     drop(probe);
 
     let mut vk = native(caps);
+    vk.measure_gpu_elapsed(true);
+    assert_eq!(vk.submission_metrics(SubmissionId(1)), None);
     let mut wgpu = oracle(caps);
     same_adapter(&vk, &wgpu);
 
@@ -87,7 +89,10 @@ fn compute_timestamps_and_transient_attachments_on_vulkan() {
     );
 
     if profile.timestamp_queries {
+        let interval = vk.submission_metrics(SubmissionId(1)).unwrap();
+        assert_eq!(vk.submission_metrics(SubmissionId(2)), None);
         for pass in [7u32, 11, 12] {
+            assert!(interval.gpu_elapsed_ns >= vk_times[&pass].unwrap());
             let ns = vk_times.get(&pass).copied().flatten();
             assert!(
                 ns.is_some(),

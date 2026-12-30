@@ -68,6 +68,7 @@ mod sparse_buffer;
 pub use sparse_buffer::BufferPageUpdate;
 mod thread_join;
 mod timestamps;
+pub use timestamps::VulkanSubmission;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 mod timing;
 mod transfer;
@@ -783,7 +784,7 @@ impl<M: Mode> GraphicsQueue<M> {
             self.reply(f.id, body);
         }
         if let (Some(ts), Some(sub)) = (&mut self.timestamps, f.timestamps) {
-            for body in ts.finish(&self.cx, sub) {
+            for body in ts.finish(&self.cx, f.id, sub) {
                 self.reply(f.id, body);
             }
         }
@@ -902,8 +903,8 @@ impl<M: Mode> GraphicsQueue<M> {
                 )
             })
             .count();
-        let mut ts_sub = if pass_count > 0
-            && let Some(ts) = &mut self.timestamps
+        let mut ts_sub = if let Some(ts) = &mut self.timestamps
+            && (pass_count > 0 || ts.measure_elapsed)
         {
             match ts.begin(&self.cx, &encoder.commands, pass_count) {
                 Ok(sub) => Some(sub),
@@ -936,8 +937,12 @@ impl<M: Mode> GraphicsQueue<M> {
             ..
         } = recording;
         let hazards = access.changes;
-        let ended =
-            recorded.and_then(|()| self.cx.end(&encoder.commands).map_err(|e| (0, e.into())));
+        let ended = recorded.and_then(|()| {
+            if let Some(sub) = &ts_sub {
+                sub.end_submission(&encoder.commands);
+            }
+            self.cx.end(&encoder.commands).map_err(|e| (0, e.into()))
+        });
         lap!(self.cx, End);
         if let Err((index, e)) = ended {
             #[cfg(all(test, feature = "surface-tests"))]

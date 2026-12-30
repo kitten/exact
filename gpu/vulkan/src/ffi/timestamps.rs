@@ -26,7 +26,7 @@ impl Context {
         let info = vk::QueryPoolCreateInfo::default()
             .query_type(vk::QueryType::TIMESTAMP)
             .query_count(query_count);
-        // SAFETY: `query_count` is positive and bounded by `MAX_TIMESTAMP_PASSES * 2`.
+        // SAFETY: `query_count` is positive and bounded by `MAX_TIMESTAMP_PASSES * 2 + 2`.
         let raw = unsafe { self.raw.create_query_pool(&info, None)? };
         self.count(true);
         Ok(QueryPool {

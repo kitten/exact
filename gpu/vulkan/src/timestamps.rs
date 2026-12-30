@@ -1,23 +1,58 @@
-//! Submission-owned per-pass Vulkan timestamp query pools (LLP 1232.001 D4).
+//! Submission-owned Vulkan timestamp query pools (LLP 1232.001 D4).
 use crate::{ffi, *};
 use ash::vk;
 
 pub(super) const MAX_TIMESTAMP_PASSES: usize = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VulkanSubmission {
+    pub id: SubmissionId,
+    pub gpu_elapsed_ns: u64,
+}
+
+impl<M: Mode> GraphicsQueue<M> {
+    /// With TIMESTAMP_QUERIES, bracket future GPU work including transfer-only submissions.
+    pub fn measure_gpu_elapsed(&mut self, enabled: bool) {
+        if let Some(ts) = &mut self.timestamps {
+            ts.measure_elapsed = enabled;
+            ts.recent.clear();
+        }
+    }
+
+    /// Completed intervals for the last three measured command buffers in this generation.
+    pub fn submission_metrics(&self, id: SubmissionId) -> Option<VulkanSubmission> {
+        self.timestamps
+            .as_ref()?
+            .recent
+            .iter()
+            .rev()
+            .find(|m| m.id == id)
+            .copied()
+    }
+}
 
 pub(super) struct Submission {
     pool: ffi::timestamps::QueryPool,
     passes: Vec<u32>,
     overflow: Vec<u32>,
     capacity: usize,
+    whole: bool,
 }
 
 impl Submission {
+    pub(super) fn end_submission(&self, encoder: &ffi::Encoder) {
+        if self.whole {
+            encoder.write_timestamp(vk::PipelineStageFlags::BOTTOM_OF_PIPE, &self.pool, 1);
+        }
+    }
+
     pub(super) fn begin_pass(&mut self, encoder: &ffi::Encoder, pass: u32) -> Option<u32> {
         let slot = self.passes.len();
         if slot >= MAX_TIMESTAMP_PASSES || slot >= self.capacity {
             self.overflow.push(pass);
             return None;
         }
+        let slot = slot + usize::from(self.whole);
         self.passes.push(pass);
         encoder.write_timestamp(
             vk::PipelineStageFlags::TOP_OF_PIPE,
@@ -41,6 +76,8 @@ impl Submission {
 #[derive(Default)]
 pub(super) struct Timestamps {
     free: Vec<ffi::timestamps::QueryPool>,
+    pub(super) measure_elapsed: bool,
+    recent: VecDeque<VulkanSubmission>,
 }
 
 impl Timestamps {
@@ -51,16 +88,22 @@ impl Timestamps {
         expected_passes: usize,
     ) -> Result<Submission, ffi::Error> {
         let cap_passes = expected_passes.clamp(1, MAX_TIMESTAMP_PASSES);
+        let extra = usize::from(self.measure_elapsed);
         let needed = (cap_passes * 2)
             .next_power_of_two()
-            .clamp(64, MAX_TIMESTAMP_PASSES * 2) as u32;
+            .clamp(64, MAX_TIMESTAMP_PASSES * 2) as u32
+            + 2 * extra as u32;
         let pool = match self.free.iter().position(|p| p.capacity() >= needed) {
             Some(index) => self.free.swap_remove(index),
             None => cx.query_pool(needed)?,
         };
-        let capacity = (pool.capacity() as usize) / 2;
+        let capacity = (pool.capacity() as usize) / 2 - extra;
         encoder.reset_query_pool(&pool, pool.capacity());
+        if self.measure_elapsed {
+            encoder.write_timestamp(vk::PipelineStageFlags::TOP_OF_PIPE, &pool, 0);
+        }
         Ok(Submission {
+            whole: self.measure_elapsed,
             pool,
             passes: Vec::with_capacity(cap_passes),
             overflow: Vec::new(),
@@ -68,16 +111,35 @@ impl Timestamps {
         })
     }
 
-    pub(super) fn finish(&mut self, cx: &ffi::Context, sub: Submission) -> Vec<ReplyBody> {
+    pub(super) fn finish(
+        &mut self,
+        cx: &ffi::Context,
+        id: SubmissionId,
+        sub: Submission,
+    ) -> Vec<ReplyBody> {
         let valid_bits = cx.profile.timestamp_valid_bits;
         let period = cx.properties.limits.timestamp_period;
-        let query_count = (sub.passes.len() * 2) as u32;
+        let offset = 2 * usize::from(sub.whole);
+        let query_count = (offset + sub.passes.len() * 2) as u32;
         let values = cx.read_timestamps(&sub.pool, query_count).ok();
+        if sub.whole && self.measure_elapsed {
+            if self.recent.len() == 3 {
+                self.recent.pop_front();
+            }
+            if let Some(gpu_elapsed_ns) = values
+                .as_ref()
+                .and_then(|v| convert_ticks(v[0], v[1], valid_bits, period))
+            {
+                self.recent
+                    .push_back(VulkanSubmission { id, gpu_elapsed_ns });
+            }
+        }
         let mut out = Vec::with_capacity(sub.passes.len() + sub.overflow.len());
         for (slot, pass) in sub.passes.into_iter().enumerate() {
+            let index = offset + slot * 2;
             let nanos = values
                 .as_ref()
-                .and_then(|v| convert_ticks(v[slot * 2], v[slot * 2 + 1], valid_bits, period));
+                .and_then(|v| convert_ticks(v[index], v[index + 1], valid_bits, period));
             out.push(ReplyBody::PassTime { pass, nanos });
         }
         for pass in sub.overflow {
@@ -91,6 +153,7 @@ impl Timestamps {
 
     pub(super) fn clear(&mut self) {
         self.free.clear();
+        self.recent.clear();
     }
 }
 
