@@ -160,7 +160,7 @@ impl<'a> Validator<'a> {
         )
     }
 
-    pub(crate) fn compute_command(&mut self, c: &'a Command) -> Result<(), String> {
+    pub(crate) fn compute_command(&mut self, c: &'a Command, native: bool) -> Result<(), String> {
         use Command::*;
         match c {
             CreateTextureViewMip {
@@ -235,7 +235,7 @@ impl<'a> Validator<'a> {
             }
             SetComputeBindGroup(slot, h) => self.set_compute_group(*slot, h, None)?,
             DispatchWorkgroups(x, y, z) => {
-                self.validate_compute_dispatch(None)?;
+                self.validate_compute_dispatch(None, native)?;
                 require(
                     *x > 0
                         && *y > 0
@@ -247,7 +247,7 @@ impl<'a> Validator<'a> {
                 )?;
             }
             DispatchWorkgroupsIndirect(buf, offset) => {
-                self.validate_compute_dispatch(Some(*buf))?;
+                self.validate_compute_dispatch(Some(*buf), native)?;
                 require(
                     *offset % 4 == 0,
                     "indirect dispatch alignment; fix: align offset to 4 bytes",
@@ -313,6 +313,7 @@ impl<'a> Validator<'a> {
     fn validate_compute_dispatch(
         &self,
         indirect_buffer: Option<Handle<Buffer>>,
+        native: bool,
     ) -> Result<(), String> {
         let p = self.compute_pipeline.as_ref().ok_or(
             "dispatch with no compute pipeline; fix: SetComputePipeline before dispatching",
@@ -343,9 +344,9 @@ impl<'a> Validator<'a> {
                 bound_extra.push((got_layout, entries.as_ref()));
             }
         }
-        // Check that no live RW storage buffer is duplicated or aliased with any
-        // read-only storage, uniform, or indirect dispatch buffer in one dispatch.
-        let mut rw_buffers = SmallHandleSet::<Handle<Buffer>>::default();
+        // Native executors bind a byte range. Treat dynamic offsets as
+        // whole-buffer uses because their effective starts can change.
+        let mut rw_buffers = SmallHandleSet::<(Handle<Buffer>, u64, u64)>::default();
         let mut ro_buffers = SmallHandleSet::<Handle<Buffer>>::default();
         if let Some(buf) = indirect_buffer {
             ro_buffers.insert(buf);
@@ -355,15 +356,27 @@ impl<'a> Validator<'a> {
             .flatten()
             .chain(bound_extra.iter())
         {
-            let kinds = &self.table.binding_layout(layout)?.kinds;
+            let layout = self.table.binding_layout(layout)?;
             for e in entries {
-                if let BindingResource::Buffer(b, _, _) = &e.resource {
-                    match kinds[&e.binding] {
+                if let BindingResource::Buffer(b, start, size) = &e.resource {
+                    match layout.kinds[&e.binding] {
                         BindingKind::StorageReadWrite => {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let fixed = native && !layout.dynamic.contains(&e.binding);
+                            #[cfg(target_arch = "wasm32")]
+                            let fixed = native && !cfg!(target_arch = "wasm32");
+                            // checked_group has already checked the sum.
+                            let range = if fixed {
+                                (*start, *start + *size)
+                            } else {
+                                (0, u64::MAX)
+                            };
                             require(
-                                rw_buffers.insert(*b),
+                                !rw_buffers
+                                    .any(|&(h, lo, hi)| h == *b && range.0 < hi && lo < range.1),
                                 "aliased read-write storage buffer; fix: bind each StorageReadWrite buffer at most once",
                             )?;
+                            rw_buffers.insert((*b, range.0, range.1));
                         }
                         BindingKind::StorageRead | BindingKind::Uniform => {
                             ro_buffers.insert(*b);
@@ -374,7 +387,7 @@ impl<'a> Validator<'a> {
             }
         }
         require(
-            !rw_buffers.any(|b| ro_buffers.contains(b)),
+            !rw_buffers.any(|(b, ..)| ro_buffers.contains(b)),
             "aliased storage buffer; fix: do not bind a StorageReadWrite buffer as read-only, uniform, or indirect in the same dispatch",
         )?;
         Ok(())

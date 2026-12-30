@@ -748,7 +748,7 @@ impl<'a> Validator<'a> {
             | DispatchWorkgroups(..)
             | DispatchWorkgroupsIndirect(..)
             | EndComputePass
-            | ReadBuffer { .. } => self.compute_command(c)?,
+            | ReadBuffer { .. } => self.compute_command(c, V::NATIVE)?,
         }
         Ok(())
     }

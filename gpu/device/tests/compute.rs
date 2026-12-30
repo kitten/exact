@@ -915,3 +915,46 @@ fn comparison_sampler_kind_matches_the_descriptor() {
         }
     }
 }
+
+#[test]
+fn native_writable_ranges_may_touch_but_never_overlap() {
+    let table = ResourceTable::new(1, Capabilities::default());
+    for cross in [false, true] {
+        for offset in [32, 28, 0] {
+            let mut frame =
+                dispatch_alias_frame(Some(BindingKind::StorageReadWrite), cross, true, false);
+            let mut ranges = frame
+                .commands
+                .iter_mut()
+                .filter_map(|c| match c {
+                    Command::CreateBindGroup(_, _, rows) => Some(rows),
+                    _ => None,
+                })
+                .flatten();
+            ranges.next().unwrap().resource = BindingResource::Buffer(h(0), 0, 32);
+            ranges.next().unwrap().resource = BindingResource::Buffer(h(0), offset, 32);
+            assert!(validate(&frame, &table).is_err());
+            assert_eq!(
+                validate_native(&frame, &table, |_, _| Ok(())).is_ok(),
+                offset == 32
+            );
+            assert_eq!(
+                validate_native_whole(&frame, &table, |_, _| Ok(())).is_ok(),
+                offset == 32
+            );
+            if offset == 32 {
+                for cmd in &mut frame.commands {
+                    if let Command::CreateBindGroupLayout(layout, entries) = cmd {
+                        *cmd = Command::CreateDynamicBindGroupLayout(
+                            *layout,
+                            std::mem::take(entries),
+                            vec![0],
+                        );
+                        break;
+                    }
+                }
+                assert!(validate_native(&frame, &table, |_, _| Ok(())).is_err());
+            }
+        }
+    }
+}
