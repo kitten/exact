@@ -4,7 +4,7 @@ pub(crate) struct SparseAtlas {
     pub clear: Obj<dyn MTLBuffer>,
     pub fence: Obj<dyn MTLFence>,
     // Metal needs the heap for subsequent tile mappings, even after texture creation.
-    _heap: Obj<dyn MTLHeap>,
+    pub heap: Obj<dyn MTLHeap>,
 }
 
 pub(crate) fn atlas_tile_size(
@@ -122,7 +122,7 @@ pub(crate) fn sparse_atlas(
             residency: state,
             clear,
             fence: device.newFence().ok_or(AtlasFallback::Allocation)?,
-            _heap: storage,
+            heap: storage,
         },
     ))
 }

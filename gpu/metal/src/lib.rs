@@ -35,7 +35,6 @@ mod mesh;
 mod tile;
 pub use mesh::{MeshBuffer, MeshProgram};
 pub use tile::{TileBuffer, TileProgram, TileSource};
-#[cfg(debug_assertions)]
 mod memory;
 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
 mod oldest_tests;

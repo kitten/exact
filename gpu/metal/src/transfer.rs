@@ -75,7 +75,12 @@ impl Belt {
             });
         }
     }
-    #[cfg(debug_assertions)]
+    pub fn trim_idle(&mut self) {
+        self.standard.free.clear();
+        for bucket in self.large.values_mut() {
+            bucket.free.clear();
+        }
+    }
     pub fn idle_bytes(&self) -> u64 {
         let chunks = self
             .standard
@@ -131,7 +136,6 @@ impl PendingReadback {
             Self::Buffer(b) => b.finish(),
         }
     }
-    #[cfg(debug_assertions)]
     pub fn buffer(&self) -> &Obj<dyn MTLBuffer> {
         match self {
             Self::Texture(r) => &r.buffer,
@@ -271,7 +275,6 @@ impl<'a> Blit<'a> {
 
 impl Transfers {
     /// The upload chunks, indirect scratch buffers, and readback buffers this submission holds.
-    #[cfg(debug_assertions)]
     pub fn held_bytes(&self) -> u64 {
         let chunks = self.chunks.iter().map(Chunk::buffer);
         let buffers = chunks

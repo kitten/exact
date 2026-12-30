@@ -141,7 +141,6 @@ impl IndirectClamp {
         self.lists.clear();
     }
 
-    #[cfg(debug_assertions)]
     pub fn idle_bytes(&self) -> u64 {
         self.free
             .iter()
