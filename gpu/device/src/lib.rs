@@ -1,5 +1,7 @@
 //! Session GPU commands are owned data. Validation precedes execution on every backend.
 #![forbid(unsafe_code)]
+mod allocation;
+pub use allocation::*;
 mod atlas;
 pub use atlas::*;
 mod lifecycle;

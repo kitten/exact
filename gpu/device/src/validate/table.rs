@@ -106,6 +106,14 @@ pub struct ResourceTable {
     pub(super) retired: RetiredTable,
 }
 impl ResourceTable {
+    pub(crate) fn logical_bytes(&self, kind: Kind, index: u32) -> Option<u64> {
+        match self.live.get(&(kind as u32, index))? {
+            Live::Buffer(d) => Some(d.size),
+            Live::Texture(d, levels) => d.logical_bytes(*levels),
+            _ => None,
+        }
+    }
+
     /// A replay with no resource mutations visits no validation entries.
     pub fn unchanged(&self) -> ResourceChanges {
         ResourceChanges {
