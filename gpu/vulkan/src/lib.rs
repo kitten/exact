@@ -46,6 +46,7 @@ mod native_result;
 mod pacing;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 pub use pacing::{DisplayUpdate, UpdateRequest, UpdateSink, UpdateSource, VulkanFrameExecutor};
+mod placement;
 mod preflight;
 mod present;
 mod presentation_mode;
@@ -691,6 +692,7 @@ impl<M: Mode> GraphicsQueue<M> {
             id,
             frame,
             Some(changes),
+            None,
             #[cfg(feature = "borrowed-presentation")]
             None,
         ) {
@@ -820,11 +822,13 @@ impl<M: Mode> GraphicsQueue<M> {
 
     /// Records and submits one frame's work. `Err((refusal, true))` means the work may have
     /// reached the queue, so what it uses must outlive it.
+    #[allow(clippy::too_many_arguments)]
     fn submit_work(
         &mut self,
         id: SubmissionId,
         frame: &Frame,
         work: encode::Work,
+        placement: Option<&PlacementPlan>,
         #[cfg(feature = "borrowed-presentation")] target: Option<ffi::borrowed::Target>,
         staged: &Objects,
         pass_delta: &mut legacy::Cache,
@@ -914,6 +918,7 @@ impl<M: Mode> GraphicsQueue<M> {
         let recorded = recording.run(
             &encoder.commands,
             &work,
+            placement,
             frame,
             &resources,
             &mut self.belt,
@@ -1011,6 +1016,7 @@ impl<M: Mode> GraphicsQueue<M> {
         id: SubmissionId,
         frame: &Frame,
         prepared: Option<ResourceChanges>,
+        placement: Option<(&PlacementPlan, &mut PlacementReport)>,
         #[cfg(feature = "borrowed-presentation")] target: Option<ffi::borrowed::Target>,
     ) -> Result<(), Refusal> {
         self.heed();
@@ -1030,7 +1036,15 @@ impl<M: Mode> GraphicsQueue<M> {
             self.counters.validation_entries_kept += changes.entries_kept();
         }
         let mut pass_delta = legacy::Cache::default();
-        let staged = match self.stage(frame, &mut pass_delta) {
+        let plan = placement.as_ref().map(|p| p.0);
+        let automatic;
+        let slots = if let Some(plan) = plan {
+            plan.textures()
+        } else {
+            automatic = TexturePlacements::plan_excluding(frame, |id| self.external_texture(id));
+            &automatic
+        };
+        let staged = match self.stage(frame, &mut pass_delta, slots, plan) {
             Ok(staged) => staged,
             Err(failed) => {
                 // The earliest failure is the frame's answer. Where that failure is itself
@@ -1049,6 +1063,9 @@ impl<M: Mode> GraphicsQueue<M> {
                 return Ok(());
             }
         };
+        if let Some((plan, report)) = placement {
+            placement::count(plan, report, &staged);
+        }
         lap!(self.cx, Stage);
         let mut batch = present::Presentation::default();
         let shown = self.mode.shown();
@@ -1062,6 +1079,7 @@ impl<M: Mode> GraphicsQueue<M> {
                 id,
                 frame,
                 work,
+                plan,
                 #[cfg(feature = "borrowed-presentation")]
                 target,
                 &staged,
@@ -1088,6 +1106,7 @@ impl<M: Mode> GraphicsQueue<M> {
                     id,
                     &empty,
                     encode::Work::Commands,
+                    None,
                     #[cfg(feature = "borrowed-presentation")]
                     None,
                     &staged,
@@ -1176,6 +1195,7 @@ impl<M: Mode> Device for GraphicsQueue<M> {
         if let Err(refusal) = self.run(
             submission,
             frame,
+            None,
             None,
             #[cfg(feature = "borrowed-presentation")]
             None,

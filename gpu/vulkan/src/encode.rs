@@ -43,6 +43,7 @@ impl<'a> Recording<'a> {
         &mut self,
         encoder: &ffi::Encoder,
         work: &Work,
+        placement: Option<&PlacementPlan>,
         frame: &Frame,
         r: &Resources<'_>,
         belt: &mut Belt,
@@ -80,6 +81,9 @@ impl<'a> Recording<'a> {
             match c {
                 CreateBuffer(h, _) => {
                     let buffer = r.buffer(h.index);
+                    if let Some(previous) = placement.and_then(|p| p.previous_buffer(h.index)) {
+                        self.access.take_over_buffer(previous, h.index);
+                    }
                     self.access
                         .buffer(h.index, buffer, 0..buffer.size, TRANSFER_WRITE, true);
                     self.access.flush(encoder, count);

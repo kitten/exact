@@ -188,6 +188,7 @@ impl<M: Mode> GraphicsQueue<M> {
             SubmissionId(0),
             frame,
             work,
+            None,
             #[cfg(feature = "borrowed-presentation")]
             None,
             &staged,

@@ -373,6 +373,17 @@ impl<'a> Accesses<'a> {
         }
     }
 
+    /// Reusing one VkBuffer keeps its range history. The ordinary full zero
+    /// fill now waits for every earlier access, including indirect reads.
+    pub fn take_over_buffer(&mut self, previous: u32, next: u32) {
+        let ranges = self
+            .changes
+            .buffers
+            .remove(&previous)
+            .expect("earlier buffer initialization");
+        self.changes.buffers.insert(next, ranges);
+    }
+
     pub fn buffer(
         &mut self,
         id: u32,

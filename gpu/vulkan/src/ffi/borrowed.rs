@@ -46,6 +46,7 @@ impl VulkanDevice {
             id,
             frame,
             None,
+            None,
             Some(Target {
                 image,
                 format,

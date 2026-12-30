@@ -1034,17 +1034,14 @@ impl<M: Mode> GraphicsQueue<M> {
         &mut self,
         frame: &Frame,
         pass_delta: &mut legacy::Cache,
+        slots: &TexturePlacements,
+        placement: Option<&PlacementPlan>,
     ) -> Result<Objects, Unstaged> {
         let mut passes = legacy::Passes {
             live: &self.passes,
             pending: pass_delta,
         };
         use Command::*;
-        #[cfg(target_os = "android")]
-        let slots =
-            TexturePlacements::plan_excluding(frame, |id| self.layer_memory.contains_key(&id));
-        #[cfg(not(target_os = "android"))]
-        let slots = TexturePlacements::plan(frame);
         let mut staged = Objects::default();
         let mut pending = Vec::new();
         let feedback = self.cx.profile.feedback != crate::Path::Legacy;
@@ -1076,6 +1073,11 @@ impl<M: Mode> GraphicsQueue<M> {
                 staged: &staged,
             };
             let object = match c {
+                CreateBuffer(..)
+                    if let Some(id) = placement.and_then(|p| p.previous_buffer(id)) =>
+                {
+                    Object::Buffer(r.buffer(id).clone())
+                }
                 CreateBuffer(_, d) => {
                     let size = d.size.next_multiple_of(4);
                     Object::Buffer(Rc::new(
