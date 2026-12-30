@@ -19,6 +19,14 @@ impl<M: Mode> GraphicsQueue<M> {
         }
     }
 
+    /// Clip each future pass to the preceding pass end in its command buffer.
+    /// This attributes overlap to the earlier pass without serializing GPU work.
+    pub fn exclude_pass_overlap(&mut self, enabled: bool) {
+        if let Some(ts) = &mut self.timestamps {
+            ts.exclude_overlap = enabled;
+        }
+    }
+
     /// Completed intervals for the last three measured command buffers in this generation.
     pub fn submission_metrics(&self, id: SubmissionId) -> Option<VulkanSubmission> {
         self.timestamps
@@ -37,6 +45,7 @@ pub(super) struct Submission {
     overflow: Vec<u32>,
     capacity: usize,
     whole: bool,
+    exclude_overlap: bool,
 }
 
 impl Submission {
@@ -77,6 +86,7 @@ impl Submission {
 pub(super) struct Timestamps {
     free: Vec<ffi::timestamps::QueryPool>,
     pub(super) measure_elapsed: bool,
+    exclude_overlap: bool,
     recent: VecDeque<VulkanSubmission>,
 }
 
@@ -104,6 +114,7 @@ impl Timestamps {
         }
         Ok(Submission {
             whole: self.measure_elapsed,
+            exclude_overlap: self.exclude_overlap,
             pool,
             passes: Vec::with_capacity(cap_passes),
             overflow: Vec::new(),
@@ -137,9 +148,10 @@ impl Timestamps {
         let mut out = Vec::with_capacity(sub.passes.len() + sub.overflow.len());
         for (slot, pass) in sub.passes.into_iter().enumerate() {
             let index = offset + slot * 2;
-            let nanos = values
-                .as_ref()
-                .and_then(|v| convert_ticks(v[index], v[index + 1], valid_bits, period));
+            let nanos = values.as_ref().and_then(|v| {
+                let previous = (sub.exclude_overlap && slot > 0).then(|| v[index - 1]);
+                pass_nanos(v[index], v[index + 1], previous, valid_bits, period)
+            });
             out.push(ReplyBody::PassTime { pass, nanos });
         }
         for pass in sub.overflow {
@@ -160,6 +172,16 @@ impl Timestamps {
 /// Masks a Vulkan timestamp pair by `valid_bits` (handling wrap modulo `2^valid_bits`)
 /// and multiplies by `limits.timestamp_period` (nanoseconds per tick).
 pub(super) fn convert_ticks(start: u64, end: u64, valid_bits: u32, period_ns: f32) -> Option<u64> {
+    pass_nanos(start, end, None, valid_bits, period_ns)
+}
+
+fn pass_nanos(
+    start: u64,
+    end: u64,
+    previous_end: Option<u64>,
+    valid_bits: u32,
+    period_ns: f32,
+) -> Option<u64> {
     if valid_bits == 0 || valid_bits > 64 || !period_ns.is_finite() || period_ns <= 0.0 {
         return None;
     }
@@ -168,7 +190,10 @@ pub(super) fn convert_ticks(start: u64, end: u64, valid_bits: u32, period_ns: f3
     } else {
         (1u64 << valid_bits) - 1
     };
-    let delta = end.wrapping_sub(start) & mask;
+    // BOTTOM_OF_PIPE ends are ordered. Compare distances from this end
+    // so a wrapped counter still selects the later start, before rounding.
+    let since = |tick| end.wrapping_sub(tick) & mask;
+    let delta = since(start).min(since(previous_end.unwrap_or(start)));
     if period_ns == 1.0 {
         return Some(delta);
     }
@@ -183,6 +208,17 @@ pub(super) fn convert_ticks(start: u64, end: u64, valid_bits: u32, period_ns: f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pass_overlap_is_local_to_a_submission_and_handles_wrap() {
+        let span = |previous| pass_nanos(250, 10, previous, 8, 1.5);
+        assert_eq!(span(None), Some(24));
+        assert_eq!(span(Some(240)), Some(24));
+        assert_eq!(span(Some(254)), Some(18));
+        assert_eq!(span(Some(0x104)), Some(9));
+        assert_eq!(span(Some(10)), Some(0));
+        assert_eq!(pass_nanos(5, 8, Some(7), 64, 0.5), Some(1));
+    }
 
     #[test]
     fn vulkan_timestamp_conversion_handles_valid_bits_wrap_and_period() {
