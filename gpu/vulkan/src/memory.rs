@@ -1,6 +1,7 @@
 //! On-demand Vulkan allocation bookkeeping. All byte charges are per
 //! suballocation. The driver's total and the residency of lazy pages are unknown.
 use super::*;
+mod totals;
 
 fn allocation(object: &Object) -> Option<(Kind, NativeAllocation<vk::DeviceMemory>)> {
     match object {
@@ -36,6 +37,16 @@ impl<M: Mode> GraphicsQueue<M> {
                 .iter()
                 .filter_map(|(_, o)| allocation(o).map(|(_, a)| a)),
         )?;
+        let lazy: BTreeMap<_, _> = self
+            .objects
+            .values()
+            .chain(self.retired.iter().map(|(_, o)| o))
+            .filter_map(allocation)
+            .filter(|(_, a)| a.class == MemoryClass::Transient)
+            .map(|(_, a)| (a.key, a.bytes))
+            .collect();
+        let (allocated, reserved) = self.cx.pool_bytes();
+        totals::totals(&mut result, allocated, reserved, lazy.values().sum())?;
         Ok(result)
     }
 

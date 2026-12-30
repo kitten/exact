@@ -43,3 +43,16 @@ impl Image {
         }
     }
 }
+
+impl Context {
+    pub(crate) fn pool_bytes(&self) -> (u64, u64) {
+        let memory = self.memory.borrow();
+        let pools = memory.as_ref().expect("live memory pools");
+        let device = pools.device.generate_report();
+        let staging = pools.staging.generate_report();
+        (
+            device.total_allocated_bytes + staging.total_allocated_bytes,
+            device.total_capacity_bytes + staging.total_capacity_bytes,
+        )
+    }
+}
