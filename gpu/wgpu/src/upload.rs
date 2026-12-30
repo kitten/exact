@@ -28,6 +28,7 @@ pub(crate) struct UploadBelt {
     /// Chunks whose copies are recorded and not submitted: a mapping waits for that.
     recorded: Vec<wgpu::Buffer>,
     /// A chunk's copies: source offset, destination, its offset and the length.
+    #[cfg(any(not(target_arch = "wasm32"), debug_assertions))]
     ops: Vec<(u64, u32, u64, u64)>,
     #[cfg(debug_assertions)]
     pub stats: UploadStats,
@@ -56,6 +57,7 @@ impl UploadBelt {
             tx,
             rx,
             recorded: vec![],
+            #[cfg(any(not(target_arch = "wasm32"), debug_assertions))]
             ops: vec![],
             #[cfg(debug_assertions)]
             stats: UploadStats::default(),
