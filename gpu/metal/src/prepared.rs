@@ -57,7 +57,7 @@ impl MetalDevice {
                 )
             })
         };
-        self.submit_checked(id, frame, result);
+        self.submit_checked(None, id, frame, result);
     }
 }
 

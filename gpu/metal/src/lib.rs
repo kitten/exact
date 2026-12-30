@@ -27,6 +27,7 @@ pub use host::HostLayer;
 mod indirect;
 pub use indirect::CountedDrawPath;
 mod pipeline_cache;
+mod placement;
 mod planner;
 mod prepared;
 mod submission;
@@ -719,6 +720,7 @@ impl MetalDevice {
     }
     fn submit_checked(
         &mut self,
+        placement: Option<&PlacementPlan>,
         id: SubmissionId,
         frame: &Frame,
         checked: Result<CheckedFrame, Refusal>,
@@ -733,7 +735,7 @@ impl MetalDevice {
         let mut inspection = None;
         let outcome = checked.and_then(|changes| {
             ffi::native("submit", || {
-                self.run(id, frame, changes, &cleanup, &mut inspection)
+                self.run(id, frame, changes, &cleanup, &mut inspection, placement)
             })
             .map_err(|reason| Refusal {
                 command_index: 0,
@@ -999,13 +1001,14 @@ impl MetalDevice {
         ),
         cleanup: &ffi::Cleanup,
         inspection: &mut Option<SubmissionId>,
+        placement: Option<&PlacementPlan>,
     ) -> Result<(), Refusal> {
         let StagedResources {
             objects: staged,
             archive: descriptors,
             pipelines,
         } = if scan.has_create {
-            self.stage(frame, minimums, compute_minimums)?
+            self.stage(frame, minimums, compute_minimums, placement)?
         } else {
             StagedResources::default()
         };
@@ -1097,6 +1100,7 @@ impl MetalDevice {
                     &staged,
                     &ffi::EncoderScope { cmd: &cmd, cleanup },
                     frame,
+                    placement,
                 )
                 .map_err(fail)?;
             cmd.encodeSignalEvent_value(ProtocolObject::from_ref(&*self.event), serial);
@@ -1353,7 +1357,7 @@ impl Device for MetalDevice {
         false
     }
     fn submit(&mut self, id: SubmissionId, frame: &Frame) {
-        self.submit_checked(id, frame, self.check(frame));
+        self.submit_checked(None, id, frame, self.check(frame));
     }
     fn poll(&mut self) -> Vec<Reply> {
         let mut inspection = None;

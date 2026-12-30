@@ -364,6 +364,7 @@ impl Transfers {
         staged: &Map,
         scope: &ffi::EncoderScope<'_>,
         frame: &Frame,
+        placement: Option<&PlacementPlan>,
     ) -> Result<(), String> {
         #[cfg(debug_assertions)]
         let initial_encoders = device.count.encoders_opened;
@@ -574,6 +575,18 @@ impl Transfers {
                         )?;
                         iter.nth(end);
                     }
+                }
+                Command::CreateBuffer(h, _)
+                    if placement.and_then(|p| p.previous_buffer(h.index)).is_some() =>
+                {
+                    // The predecessor may have written on either queue. The
+                    // planner joins auxiliary passes before every Destroy.
+                    let buffer = r.buffer(h.index);
+                    blit.get(&mut device.count)?.fillBuffer_range_value(
+                        buffer,
+                        objc2_foundation::NSRange::new(0, buffer.length()),
+                        0,
+                    );
                 }
                 Command::CreateTexture(h, _) | Command::CreateMipTexture(h, _, _) => {
                     let t = r.texture(h.index);

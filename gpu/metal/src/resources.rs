@@ -250,11 +250,18 @@ impl MetalDevice {
         frame: &Frame,
         mut minimums: BTreeMap<u32, validate::BindingSizes>,
         mut compute_minimums: BTreeMap<u32, validate::BindingSizes>,
+        placement: Option<&PlacementPlan>,
     ) -> Result<StagedResources, Refusal> {
-        let slots = if self.async_compute.is_none() {
-            TexturePlacements::plan_excluding(frame, |id| self.layer_memory.contains_key(&id))
+        let automatic;
+        let slots = if let Some(plan) = placement {
+            plan.textures()
         } else {
-            TexturePlacements::default()
+            automatic = if self.async_compute.is_none() {
+                TexturePlacements::plan_excluding(frame, |id| self.layer_memory.contains_key(&id))
+            } else {
+                TexturePlacements::default()
+            };
+            &automatic
         };
         let mut staged = StagedResources::default();
         let mut pending = PipelineBatch::new();
@@ -299,6 +306,11 @@ impl MetalDevice {
                 staged: &staged.objects,
             };
             let object = match cmd {
+                Command::CreateBuffer(..)
+                    if let Some(prev) = placement.and_then(|p| p.previous_buffer(id)) =>
+                {
+                    Object::Buffer(r.buffer(prev).clone())
+                }
                 Command::CreateBuffer(_, d) => {
                     self.count.allocations(1);
                     let buffer = self
