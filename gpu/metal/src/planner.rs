@@ -183,6 +183,8 @@ pub(super) fn overlap(
                 main.reads.push(buffer(r.buffer(source.index)));
                 main.writes.push(Resource::Texture(target.index));
             }
+            // A placement slot may change owners at Destroy. Always
+            // join here, even if the next handle has a different index.
             _ => break,
         }
         if side.conflicts(&main) {

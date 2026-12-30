@@ -252,18 +252,12 @@ impl MetalDevice {
         mut compute_minimums: BTreeMap<u32, validate::BindingSizes>,
         placement: Option<&PlacementPlan>,
     ) -> Result<StagedResources, Refusal> {
-        let automatic;
-        let slots = if self.async_compute.is_none() {
-            automatic = TexturePlacements::plan_with_hints(frame, placement, |id| {
-                self.layer_memory.contains_key(&id)
-            });
-            &automatic
-        } else if let Some(plan) = placement {
-            plan.textures()
-        } else {
-            automatic = TexturePlacements::default();
-            &automatic
-        };
+        // Both plans require a Destroy between owners. The overlap scan
+        // stops before Destroy, so the event wait precedes the successor's
+        // clear. Within a queue both handles use the same tracked texture.
+        let slots = TexturePlacements::plan_with_hints(frame, placement, |id| {
+            self.layer_memory.contains_key(&id)
+        });
         let mut staged = StagedResources::default();
         let mut pending = PipelineBatch::new();
         let mut native = NativeLibraries::default();

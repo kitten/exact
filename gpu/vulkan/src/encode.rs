@@ -42,6 +42,7 @@ impl<'a> Recording<'a> {
     pub fn run(
         &mut self,
         encoder: &ffi::Encoder,
+        lanes: Option<&ffi::Lanes>,
         work: &Work,
         placement: Option<&PlacementPlan>,
         frame: &Frame,
@@ -77,6 +78,7 @@ impl<'a> Recording<'a> {
         }
         let mut i = 0;
         while let Some(c) = frame.commands.get(i) {
+            let encoder = lanes.map_or(encoder, |l| l.graphics(i, encoder));
             let fail = |e: ffi::Error| (i as u32, e);
             match c {
                 CreateBuffer(h, _) => {
@@ -362,11 +364,13 @@ impl<'a> Recording<'a> {
                     });
                 }
                 BeginComputePass(desc) => {
+                    let prepare = encoder;
+                    let encoder = lanes.and_then(|l| l.dispatch(i)).unwrap_or(prepare);
                     let rest = &frame.commands[i + 1..];
                     let slot = timestamps
                         .as_deref_mut()
                         .and_then(|ts| ts.begin_pass(encoder, desc.pass));
-                    let n = compute::pass(encoder, &mut self.access, r, desc, rest, count)
+                    let n = compute::pass(encoder, prepare, &mut self.access, r, desc, rest, count)
                         .map_err(fail)?;
                     if let Some(ts) = timestamps.as_deref() {
                         ts.end_pass(encoder, slot);
@@ -513,6 +517,7 @@ impl<'a> Recording<'a> {
             }
             i += 1;
         }
+        let encoder = lanes.map_or(encoder, |l| l.graphics(i, encoder));
         for (&id, picture) in self.pictures {
             if let Some((into, size, format)) = picture.readback {
                 let layers = vk::ImageSubresourceLayers::default()

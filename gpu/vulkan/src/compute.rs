@@ -14,6 +14,7 @@ pub(super) fn storage_scope(format: Format) -> Scope {
 /// Encodes the compute pass whose commands begin `rest`, and returns how many precede `EndComputePass`.
 pub(super) fn pass(
     encoder: &ffi::Encoder,
+    prepare: &ffi::Encoder,
     access: &mut Accesses<'_>,
     r: &Resources<'_>,
     desc: &ComputePassDesc,
@@ -57,7 +58,7 @@ pub(super) fn pass(
                     let image = r.texture(view.texture_index);
                     let range =
                         image.range(view.base_mip, view.mip_count, 0, image.desc.array_layers());
-                    access.define(encoder, count, view.texture_index, image, range);
+                    access.define(prepare, count, view.texture_index, image, range);
                     access.image(
                         view.texture_index,
                         image,
@@ -87,7 +88,7 @@ pub(super) fn pass(
                         let range =
                             image.range(img.base_mip, img.mip_count, 0, image.desc.array_layers());
                         if prior.is_none() {
-                            access.define(encoder, count, img.texture, image, range);
+                            access.define(prepare, count, img.texture, image, range);
                         }
                         access.image(
                             img.texture,
@@ -108,7 +109,7 @@ pub(super) fn pass(
                         false,
                     );
                 }
-                access.flush(encoder, count);
+                access.flush(prepare, count);
                 // Binding an incompatible lower set can disturb higher sets, even
                 // those beyond this layout's group count. Rebind all on a switch.
                 let layout = p.layout.raw.raw;

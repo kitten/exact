@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 // + memory that Android's window system shows: made, held, let go, imported and freed (5).
 const BASE: usize = 95 + 3 + 11 + 5 + 5 + 5;
 // LLP 1187.003 adds two production call sites and five driver-fixture calls.
-const SCOPED: [(&str, usize); 12] = [
+const SCOPED: [(&str, usize); 13] = [
     ("src/ffi.rs", 12), // Includes the original eleven loader calls.
     ("src/ffi/provider.rs", 1),
     ("src/ffi/borrowed.rs", 0),
@@ -15,6 +15,7 @@ const SCOPED: [(&str, usize); 12] = [
     ("src/ffi/mesh_pipeline.rs", 3), // Registration, feature query and mesh draw.
     ("src/ffi/rate.rs", 1),          // Enumerate supported fragment shading rates.
     ("src/ffi/copies.rs", 9),        // Eight existing calls and counted draws.
+    ("src/ffi/lanes.rs", 1),         // Two-family command pools and timeline.
     ("src/ffi/adapter.rs", 5),       // Four existing calls and the sparse format query.
     ("src/ffi/resources/atlas.rs", 4), // Sparse limits, image, allocation and queue.
     ("src/ffi/resources/buffer_pages.rs", 2), // Requirements query and sparse allocation handle.

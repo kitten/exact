@@ -250,28 +250,6 @@ impl Transfers {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn check_staging_preference(belt: Belt) {
-        assert_eq!(Belt::default().location(), ffi::MemoryLocation::CpuToGpu);
-        assert_eq!(
-            belt.location(),
-            ffi::MemoryLocation::GpuToCpu,
-            "readback queue needs cached staging"
-        );
-    }
-    #[test]
-    fn staging_preference_distinguishes_readback_from_upload() {
-        check_staging_preference(Belt::readback());
-    }
-    #[test]
-    #[should_panic(expected = "readback queue needs cached staging")]
-    fn staging_preference_rejects_an_upload_belt() {
-        check_staging_preference(Belt::default());
-    }
-}
-
 impl Belt {
     pub fn idle_bytes(&self) -> u64 {
         self.idle
@@ -293,5 +271,27 @@ impl Transfers {
             .iter()
             .map(|c| c.buffer.allocation().bytes)
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn check_staging_preference(belt: Belt) {
+        assert_eq!(Belt::default().location(), ffi::MemoryLocation::CpuToGpu);
+        assert_eq!(
+            belt.location(),
+            ffi::MemoryLocation::GpuToCpu,
+            "readback queue needs cached staging"
+        );
+    }
+    #[test]
+    fn staging_preference_distinguishes_readback_from_upload() {
+        check_staging_preference(Belt::readback());
+    }
+    #[test]
+    #[should_panic(expected = "readback queue needs cached staging")]
+    fn staging_preference_rejects_an_upload_belt() {
+        check_staging_preference(Belt::default());
     }
 }

@@ -11,6 +11,7 @@ pub(crate) fn failure(e: vk::Result) -> String {
 pub(crate) enum SubmitError {
     Before(vk::Result),
     Queue(vk::Result),
+    Partial(vk::Result),
 }
 
 /// Device loss stays typed until the executor reaches its loss handler.

@@ -1470,3 +1470,118 @@ fn a_heap_reaches_each_of_its_eight_views() {
     metal.register_shaders(rec.metal_variants).unwrap();
     heap::verify(&replay_all(&mut metal, &rec.frames));
 }
+
+#[test]
+fn auxiliary_texture_write_joins_before_automatic_heap_handoff() {
+    use Command::*;
+    // Dispatch a long write on the side queue, then unrelated buffer work
+    // on graphics. The successor must see the clear, never the late write.
+    let mut f = increment_frame(&[0]);
+    let mut fb = FrameBuilder {
+        commands: vec![],
+        bytes: f.bytes,
+    };
+    let source = fb.push_bytes(
+        b"@group(0) @binding(0) var dst:texture_storage_2d<rgba8unorm,write>;
+        @compute @workgroup_size(8,8) fn paint(@builtin(global_invocation_id) p:vec3u) {
+            textureStore(dst,p.xy,vec4f(1.));
+        }",
+    );
+    let entry = fb.push_bytes(b"paint");
+    let desc = TextureDesc {
+        size: Size {
+            width: 512,
+            height: 512,
+        },
+        format: Format::Rgba8Unorm,
+        samples: SampleCount::One,
+        layers: 0,
+        usage: TextureUsage::STORAGE_BINDING | TextureUsage::COPY_SRC,
+    };
+    let old = Handle::new(0, 1);
+    let new = Handle::new(1, 1);
+    let view = Handle::new(0, 1);
+    let shader = Handle::new(1, 1);
+    let layout = Handle::new(1, 1);
+    let group = Handle::new(2, 1);
+    let pipeline = Handle::new(1, 1);
+    let bindings = Handle::new(1, 1);
+    let start = f
+        .commands
+        .iter()
+        .position(|c| matches!(c, BeginComputePass(_)))
+        .unwrap();
+    fb.commands.extend(f.commands.drain(..start));
+    fb.commands.extend([
+        CreateTexture(old, desc.clone()),
+        CreateTextureView(view, old),
+        CreateShaderModule(shader, source, Capabilities(0)),
+        CreateBindGroupLayout(
+            bindings,
+            vec![BindingLayout {
+                binding: 0,
+                visibility: Stages::Compute,
+                kind: BindingKind::StorageTextureWriteRgba8Unorm,
+            }],
+        ),
+        CreateBindGroup(
+            group,
+            bindings,
+            vec![Binding {
+                binding: 0,
+                resource: BindingResource::Texture(view),
+            }],
+        ),
+        CreatePipelineLayout(layout, vec![bindings]),
+        CreateComputePipeline(
+            pipeline,
+            ComputePipelineDesc {
+                layout,
+                shader,
+                entry,
+            },
+        ),
+        BeginComputePass(ComputePassDesc {
+            reads: vec![],
+            writes: vec![view],
+            pass: 76,
+        }),
+        SetComputePipeline(pipeline),
+        SetComputeBindGroup(0, group),
+        DispatchWorkgroups(64, 64, 1),
+        EndComputePass,
+    ]);
+    let read = f.commands.pop().unwrap();
+    fb.commands.extend(f.commands);
+    fb.commands.extend([
+        Destroy(Kind::BindGroup, Handle::new(2, 1)),
+        Destroy(Kind::TextureView, Handle::new(0, 1)),
+        Destroy(Kind::Texture, Handle::new(0, 1)),
+        CreateTexture(new, desc),
+        ReadTexture {
+            texture: new,
+            into: 43,
+        },
+        read,
+    ]);
+    let rec = rewrite_frames(
+        &[fb.build()],
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    assert_eq!(TexturePlacements::plan(&rec.frames[0]).root(1), Some(0));
+    let mut metal = MetalDevice::new(Capabilities::default()).unwrap();
+    metal.set_async_compute_passes(&[76]);
+    metal.measure_gpu_elapsed(true);
+    metal.register_shaders(rec.metal_variants).unwrap();
+    let replies = replay_all(&mut metal, &rec.frames);
+    assert_eq!(
+        metal
+            .submission_metrics(SubmissionId(1))
+            .unwrap()
+            .auxiliary_passes,
+        1
+    );
+    assert!(replies.iter().any(|r|matches!(&r.body,ReplyBody::Readback{id:43,bytes,..} if bytes.len()==512*512*4 && bytes.iter().all(|&b| b==0))));
+}

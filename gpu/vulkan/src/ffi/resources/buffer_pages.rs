@@ -65,6 +65,7 @@ impl Context {
             .size(size)
             .usage(usage)
             .flags(flags);
+        let info = self.share_buffer(info);
         let mut out = vk::MemoryRequirements2::default();
         // SAFETY: Maintenance4 is enabled and the query uses the exact creation descriptor.
         unsafe {

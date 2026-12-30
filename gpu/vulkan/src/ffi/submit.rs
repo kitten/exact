@@ -15,15 +15,21 @@ impl Context {
     /// waits on this binary when there is no timeline serial to wait on.
     pub(crate) fn signal_sparse_prior(&self, prior: &Owned<vk::Semaphore>) -> Result<()> {
         let info = vk::SubmitInfo::default().signal_semaphores(std::slice::from_ref(&prior.raw));
-        // SAFETY: The previous bind consumed this image's signal before the
-        // upload that waits for that bind. The image owns it through retirement.
-        unsafe {
-            self.raw
-                .queue_submit(self.queue, &[info], vk::Fence::null())?
-        };
+        self.submit_unfenced(self.queue, &[info])?;
         // Even if binding fails, teardown must account for the queued signal.
         self.sparse_bind_pending.set(true);
         Ok(())
+    }
+
+    /// The caller keeps the ended buffers and semaphore owners in flight.
+    pub(super) fn submit_unfenced(
+        &self,
+        queue: vk::Queue,
+        batches: &[vk::SubmitInfo<'_>],
+    ) -> Result<()> {
+        // SAFETY: This thread owns the queue, each buffer matches its
+        // family and every wait follows an acquire, bind or earlier signal.
+        unsafe { self.raw.queue_submit(queue, batches, vk::Fence::null()) }
     }
 
     /// Submits the ended encoder. `ERROR_DEVICE_LOST` leaves its work possibly queued; any
@@ -34,6 +40,7 @@ impl Context {
         serial: u64,
         batch: &crate::present::Presentation,
         sparse_wait: Option<vk::Semaphore>,
+        join: Option<(vk::Semaphore, u64)>,
     ) -> std::result::Result<(), SubmitError> {
         let command = [encoder.cmd];
         let slot = self.fences[fence_slot(serial)];
@@ -41,7 +48,7 @@ impl Context {
         let mut s_waits = [vk::Semaphore::null(); 2];
         let mut s_sigs = [vk::Semaphore::null(); 3];
         let mut s_stages = [vk::PipelineStageFlags::TRANSFER; 2];
-        let s_wvals = [0u64; 2];
+        let mut s_wvals = [0u64; 2];
         let mut s_svals = [0u64; 3];
         let (mut h_waits, mut h_stages, mut h_sigs, mut h_wvals, mut h_svals) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -52,7 +59,13 @@ impl Context {
                 s_sigs[i] = p.signal;
             }
             // Atlas updates are internal submissions, never presentations.
-            let wait_count = if let Some(ready) = sparse_wait {
+            let wait_count = if let Some((semaphore, value)) = join {
+                debug_assert!(has_tl && count == 0 && sparse_wait.is_none());
+                s_waits[0] = semaphore;
+                s_wvals[0] = value;
+                s_stages[0] = vk::PipelineStageFlags::ALL_COMMANDS;
+                1
+            } else if let Some(ready) = sparse_wait {
                 debug_assert_eq!(count, 0);
                 s_waits[0] = ready;
                 // In a wait this names every stage, so later frames wait for the pages too.
@@ -119,11 +132,7 @@ impl Context {
                     .signal_semaphore_values(values);
                 self.inject(Point::Submit).map_err(SubmitError::Queue)?;
                 native!(self, Submit);
-                self.raw.queue_submit(
-                    self.queue,
-                    &[info.push_next(&mut timeline)],
-                    vk::Fence::null(),
-                )
+                self.submit_unfenced(self.queue, &[info.push_next(&mut timeline)])
             }
         }
         .map_err(SubmitError::Queue)?;
@@ -249,6 +258,7 @@ impl Context {
             let device = self.raw.clone();
             let loader = self.instance._entry.clone();
             let queue = self.queue;
+            let two_queues = self.compute.is_some();
             #[cfg(all(test, feature = "surface-tests"))]
             let late = self.boundary(|b| b.idle_return.take()).flatten();
             std::thread::Builder::new()
@@ -256,7 +266,13 @@ impl Context {
                     let _loader = loader;
                     // SAFETY: The session grants this wait exclusive queue access. A timed-out
                     // generation retains the device and its instance until the wait returns.
-                    let result = unsafe { device.queue_wait_idle(queue) };
+                    let result = unsafe {
+                        if two_queues {
+                            device.device_wait_idle()
+                        } else {
+                            device.queue_wait_idle(queue)
+                        }
+                    };
                     #[cfg(all(test, feature = "surface-tests"))]
                     if let Some((reached, release)) = late {
                         let _ = reached.send(());

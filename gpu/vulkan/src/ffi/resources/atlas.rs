@@ -37,6 +37,7 @@ impl Context {
                 desc,
                 self.platform().is_some(),
             ));
+        let info = self.share_image(info);
         // SAFETY: Query the selected adapter with the exact sparse image flags and usage.
         let limits = unsafe {
             self.instance

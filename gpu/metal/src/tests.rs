@@ -978,6 +978,7 @@ fn prepared_upload_replays_with_distinct_submissions() {
 #[test]
 fn placed_texture_clears_between_logical_owners() {
     let mut d = device();
+    d.set_async_compute_passes(&[77]);
     let desc = TextureDesc {
         size: Size {
             width: 4,

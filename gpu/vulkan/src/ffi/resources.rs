@@ -38,6 +38,7 @@ macro_rules! owned {
     )+};
 }
 owned! {
+    CommandPool: destroy_command_pool,
     Semaphore: destroy_semaphore,
     Fence: destroy_fence,
     Buffer: destroy_buffer,
@@ -270,6 +271,7 @@ impl Context {
         location: MemoryLocation,
     ) -> std::result::Result<Buffer, Error> {
         let info = vk::BufferCreateInfo::default().size(size).usage(usage);
+        let info = self.share_buffer(info);
         let (handle, needs, dedicated) = self.unbound_buffer(&info)?;
         let scheme = if dedicated {
             AllocationScheme::DedicatedBuffer(handle.raw)
@@ -307,7 +309,7 @@ impl Context {
         placement: bool,
         previous: Option<&Image>,
     ) -> std::result::Result<Image, Error> {
-        let mut info = *info;
+        let mut info = self.share_image(*info);
         if placement {
             let flags = vk::ImageCreateFlags::ALIAS;
             // SAFETY: Query the same device and descriptor used below before

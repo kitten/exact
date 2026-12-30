@@ -1,4 +1,4 @@
-//! Vulkan calls. All handles belong to one graphics queue and its owning thread.
+//! Vulkan calls. One thread owns both queues.
 #![allow(unsafe_code)]
 
 pub(crate) mod adapter;
@@ -10,6 +10,8 @@ mod buffer;
 pub(super) use buffer::Buffer;
 pub(super) mod clock;
 mod commands;
+mod lanes;
+pub(crate) use lanes::Lanes;
 mod compute;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 pub(crate) use commands::DedicatedPools;
@@ -83,6 +85,7 @@ pub(super) type Result<T> = std::result::Result<T, vk::Result>;
 pub(super) type Diagnostics = Mutex<Vec<String>>;
 
 struct Instance {
+    async_compute: bool,
     rate_entry: Option<&'static str>,
     program: Option<crate::mesh::MeshSelection>,
     #[cfg(feature = "runtime-creation")]
@@ -300,6 +303,7 @@ impl Instance {
             !m.contains("BestPractices-vkCreateInstance-specialuse-extension-debugging")
         });
         let mut instance = Self {
+            async_compute: false,
             rate_entry: None,
             program: None,
             #[cfg(feature = "runtime-creation")]
@@ -365,6 +369,7 @@ pub(super) struct Context {
     wsi: Option<swapchain::Wsi>,
     queue: vk::Queue,
     family: u32,
+    compute: Option<(vk::Queue, [u32; 2])>,
     commands: RefCell<SharedPool>,
     cache: vk::PipelineCache,
     semaphore: vk::Semaphore,
@@ -406,7 +411,7 @@ impl Drop for Context {
         if let Some(b) = &mut self.trace.borrow_mut().boundary {
             b.destroyed_device = true;
         }
-        // SAFETY: The executor drained its one queue, and every resource holding Context is gone.
+        // SAFETY: The executor drained the queues, and every resource holding Context is gone.
         unsafe {
             self.raw.destroy_semaphore(self.semaphore, None);
             for fence in self.fences {
@@ -569,7 +574,7 @@ impl Context {
         #[cfg(feature = "runtime-creation")] provider: Option<&dyn VulkanProvider>,
     ) -> std::result::Result<(Rc<Self>, Option<vk::Result>), String> {
         let platform = instance.platform;
-        let (raw, queue, mesh) = a.create::<M>(
+        let (raw, queue, compute, mesh) = a.create::<M>(
             &instance,
             requested,
             #[cfg(feature = "runtime-creation")]
@@ -611,6 +616,7 @@ impl Context {
             compiler: Arc::new(Compiler::new(raw.clone(), vk::PipelineCache::null())),
             raw,
             family: a.family,
+            compute,
             commands: RefCell::new(SharedPool::new(vk::CommandPool::null())),
             cache: vk::PipelineCache::null(),
             semaphore: vk::Semaphore::null(),

@@ -42,8 +42,10 @@ mod host;
 mod kept;
 mod legacy;
 mod native_result;
+mod overlap;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 mod pacing;
+mod queue_policy;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 pub use pacing::{DisplayUpdate, UpdateRequest, UpdateSink, UpdateSource, VulkanFrameExecutor};
 mod placement;
@@ -144,6 +146,7 @@ struct Flight<M: Mode> {
     serial: u64,
     id: SubmissionId,
     _encoder: ffi::OwnedEncoder<M>,
+    _lanes: Option<ffi::Lanes>,
     _unaccepted_passes: Option<legacy::Cache>,
     _present_held: Vec<ffi::PresentTransient>,
     transfers: Transfers,
@@ -161,6 +164,7 @@ pub type PacedVulkanDevice = GraphicsQueue<presentation_mode::Paced>;
 pub struct GraphicsQueue<M: Mode> {
     cx: Rc<ffi::Context>,
     command_pools: M::PoolCache,
+    async_passes: std::collections::BTreeSet<u32>,
     replay_state: ReplayState,
     table: ResourceTable,
     mode: M,
@@ -236,6 +240,17 @@ impl VulkanDevice {
 }
 
 impl<M: Mode> GraphicsQueue<M> {
+    /// The compute family opened by VulkanAdapter::with_async_compute.
+    pub fn async_compute_family(&self) -> Option<u32> {
+        self.cx.compute_family()
+    }
+
+    /// Replace the graph pass nominations. Without a second family the
+    /// graph still executes in order on the graphics queue.
+    pub fn set_async_compute_passes(&mut self, passes: &[u32]) {
+        self.async_passes = passes.iter().copied().collect();
+    }
+
     fn open_for(
         requested: Capabilities,
         validation: bool,
@@ -295,6 +310,7 @@ impl<M: Mode> GraphicsQueue<M> {
             completed: 0,
             validation,
             timeline,
+            async_passes: Default::default(),
             loss: None,
             counters: Counters::default(),
             cache: Default::default(),
@@ -633,6 +649,7 @@ impl<M: Mode> GraphicsQueue<M> {
         let mut next = Self::from_context(cx, self.capabilities(), self.validation, self.timeline)
             .map_err(failed)?;
         next.belt.readback = self.belt.readback;
+        next.async_passes.clone_from(&self.async_passes);
         #[cfg(all(test, feature = "surface-tests"))]
         if let Some(b) = &mut self.cx.trace.borrow_mut().boundary {
             b.next = Some(next.cx.trace.clone());
@@ -916,8 +933,22 @@ impl<M: Mode> GraphicsQueue<M> {
         } else {
             None
         };
+        let lanes = if !self.async_passes.is_empty()
+            && self.cx.compute_family().is_some()
+            && matches!(work, encode::Work::Commands)
+            && batch.pictures.is_empty()
+        {
+            let forks = overlap::plan(frame, &resources, &self.async_passes);
+            match ffi::Lanes::record(&self.cx, forks) {
+                Ok(lanes) => lanes,
+                Err(e) => return Err((self.stopped(0, e.into()), false)),
+            }
+        } else {
+            None
+        };
         let recorded = recording.run(
             &encoder.commands,
+            lanes.as_ref(),
             &work,
             placement,
             frame,
@@ -939,9 +970,18 @@ impl<M: Mode> GraphicsQueue<M> {
         let hazards = access.changes;
         let ended = recorded.and_then(|()| {
             if let Some(sub) = &ts_sub {
-                sub.end_submission(&encoder.commands);
+                // Elapsed time ends after the last timeline join, including
+                // the work submitted on the compute family.
+                let last = lanes.as_ref().map_or(&encoder.commands, |lanes| {
+                    lanes.graphics(frame.commands.len(), &encoder.commands)
+                });
+                sub.end_submission(last);
             }
-            self.cx.end(&encoder.commands).map_err(|e| (0, e.into()))
+            self.cx.end(&encoder.commands).map_err(|e| (0, e.into()))?;
+            if let Some(lanes) = &lanes {
+                lanes.end(&self.cx).map_err(|e| (0, e.into()))?;
+            }
+            Ok(())
         });
         lap!(self.cx, End);
         if let Err((index, e)) = ended {
@@ -955,21 +995,35 @@ impl<M: Mode> GraphicsQueue<M> {
             self.belt.abort(transfers);
             return Err((self.stopped(index, e), false));
         }
-        match self
-            .cx
-            .submit(&encoder.commands, serial, &batch, sparse_wait)
-        {
+        let submitted = if let Some(lanes) = &lanes {
+            self.counters.command_buffers(3 * lanes.count());
+            self.counters.queue_submissions(2 * lanes.count());
+            lanes.submit(&encoder.commands, serial, &batch)
+        } else {
+            self.cx
+                .submit(&encoder.commands, serial, &batch, sparse_wait, None)
+        };
+        match submitted {
             Ok(()) => {}
-            Err(ffi::SubmitError::Queue(vk::Result::ERROR_DEVICE_LOST)) => {
+            Err(
+                ffi::SubmitError::Queue(e @ vk::Result::ERROR_DEVICE_LOST)
+                | ffi::SubmitError::Partial(e),
+            ) => {
                 // The submission counts as made: it is refused, and kept until lost-device
                 // teardown behind the older submissions the loss faults.
                 self.uncertain_surfaces(&batch, serial);
-                let refusal = self.stopped(0, vk::Result::ERROR_DEVICE_LOST.into());
+                let refusal = self.stopped(0, e.into());
+                // A prefix may have executed without the completion serial.
+                // Retain the whole frame and drain both queues on recovery.
+                if e != vk::Result::ERROR_DEVICE_LOST {
+                    self.lose(refusal.reason.clone());
+                }
                 self.serial = serial;
                 self.flight.push_back(Flight {
                     serial,
                     id,
                     _encoder: encoder,
+                    _lanes: lanes,
                     _unaccepted_passes: Some(std::mem::take(pass_delta)),
                     _present_held: present_held,
                     transfers,
@@ -997,6 +1051,7 @@ impl<M: Mode> GraphicsQueue<M> {
             serial,
             id,
             _encoder: encoder,
+            _lanes: lanes,
             _unaccepted_passes: None,
             _present_held: present_held,
             transfers,

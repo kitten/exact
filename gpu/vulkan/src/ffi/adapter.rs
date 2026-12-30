@@ -128,6 +128,7 @@ fn atlas_geometry(
 pub(super) struct Adapter {
     pub physical: vk::PhysicalDevice,
     pub family: u32,
+    compute_family: Option<u32>,
     pub present_fences: bool,
     /// Whether the driver orders the work of all devices by the priorities of their queues.
     pub priorities: bool,
@@ -392,6 +393,13 @@ impl Adapter {
             Ok(Self {
                 physical,
                 family,
+                compute_family: if profile.completion != Path::Legacy
+                    && !cfg!(target_os = "android")
+                {
+                    crate::queue_policy::compute_family(&queue_families, family)
+                } else {
+                    None
+                },
                 properties,
                 driver_id: (about.driver_id.as_raw() != 0).then_some(about.driver_id),
                 profile,
@@ -438,7 +446,7 @@ impl Adapter {
         instance: &Instance,
         requested: Capabilities,
         #[cfg(feature = "runtime-creation")] provider: Option<&dyn VulkanProvider>,
-    ) -> std::result::Result<(ash::Device, vk::Queue, bool), String> {
+    ) -> std::result::Result<Opened, String> {
         let p = self.profile;
         debug_assert!(p.grant(requested).is_ok(), "granted before ranking");
         let priorities = [1.0];
@@ -510,7 +518,15 @@ impl Adapter {
             queue = queue.push_next(&mut low);
             extensions.push(ext::global_priority::NAME.as_ptr());
         }
-        let queues = [queue];
+        let family = self.compute_family.filter(|_| instance.async_compute);
+        let mut queues = vec![queue];
+        if let Some(family) = family {
+            queues.push(
+                vk::DeviceQueueCreateInfo::default()
+                    .queue_family_index(family)
+                    .queue_priorities(&priorities),
+            );
+        }
         let enable_f16 = requested.has(Capability::ShaderF16);
         if enable_f16 && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(khr::shader_float16_int8::NAME.as_ptr());
@@ -646,7 +662,8 @@ impl Adapter {
             };
             let raw = create()?;
             let queue = raw.get_device_queue(self.family, 0);
-            (raw, queue, program.is_some())
+            let compute = family.map(|f| (raw.get_device_queue(f, 0), [self.family, f]));
+            (raw, queue, compute, program.is_some())
         };
         if p.feedback == Path::Extension
             && let Ok(mut log) = instance.diagnostics.lock()
@@ -780,4 +797,24 @@ fn compute_subgroups_require_the_whole_profile_in_compute() {
     assert!(compute_subgroups(&p));
     p.supported_operations &= !vk::SubgroupFeatureFlags::ARITHMETIC;
     assert!(!compute_subgroups(&p));
+}
+
+type Opened = (ash::Device, vk::Queue, Option<(vk::Queue, [u32; 2])>, bool);
+
+impl VulkanAdapter {
+    /// Request a second family before creating resources. A single-family
+    /// adapter or a fence-only profile retains the serial path.
+    pub fn with_async_compute(mut self) -> std::result::Result<Self, String> {
+        Rc::get_mut(&mut self.instance)
+            .ok_or("queue selection requires an unshared adapter")?
+            .async_compute = true;
+        Ok(self)
+    }
+
+    /// Prefer host-cached coherent staging on an offscreen readback device.
+    pub fn open_for_readback(self) -> std::result::Result<crate::VulkanDevice, String> {
+        let mut device = self.open()?;
+        device.belt = crate::Belt::readback();
+        Ok(device)
+    }
 }
