@@ -1,5 +1,6 @@
 //! Owned Vulkan handle wrappers, memory suballocation, and resource/descriptor creation.
 use super::*;
+mod accounting;
 mod address_space;
 pub(super) use address_space::AddressSpace;
 use address_space::{Reservation, Reserved};

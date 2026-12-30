@@ -32,6 +32,7 @@ pub use ffi::layer_memory::LayerMemory;
 pub use ffi::pacing::{AndroidUpdateSource, AndroidWindow};
 #[cfg(feature = "runtime-creation")]
 pub use ffi::provider::VulkanProvider;
+mod memory;
 mod mesh;
 pub use ffi::{VulkanAdapter, clock::monotonic_ns};
 pub use mesh::{MeshArray, MeshProgram, MeshStage, MeshStorage, MeshWindow};

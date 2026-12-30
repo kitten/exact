@@ -271,3 +271,27 @@ mod tests {
         check_staging_preference(Belt::default());
     }
 }
+
+impl Belt {
+    pub fn idle_bytes(&self) -> u64 {
+        self.idle
+            .values()
+            .flatten()
+            .map(|b| b.allocation().bytes)
+            .sum()
+    }
+    pub fn trim_idle(&mut self) -> u64 {
+        let bytes = self.idle_bytes();
+        self.idle.clear();
+        bytes
+    }
+}
+
+impl Transfers {
+    pub fn held_bytes(&self) -> u64 {
+        self.chunks
+            .iter()
+            .map(|c| c.buffer.allocation().bytes)
+            .sum()
+    }
+}

@@ -50,10 +50,20 @@ impl Drop for LazyMemory {
 
 pub(crate) struct TransientImage {
     handle: Owned<vk::Image>,
-    _memory: LazyMemory,
+    memory: LazyMemory,
+    bytes: u64,
 }
 
 impl TransientImage {
+    pub fn allocation(&self) -> exact_gpu_device::NativeAllocation<vk::DeviceMemory> {
+        exact_gpu_device::NativeAllocation {
+            key: self.memory.raw,
+            offset: 0,
+            bytes: self.bytes,
+            class: exact_gpu_device::MemoryClass::Transient,
+        }
+    }
+
     pub fn raw(&self) -> vk::Image {
         self.handle.raw
     }
@@ -115,7 +125,8 @@ impl Context {
         unsafe { self.raw.bind_image_memory(handle.raw, memory.raw, 0)? };
         Ok(TransientImage {
             handle,
-            _memory: memory,
+            memory,
+            bytes: needs.size,
         })
     }
 }
