@@ -1037,14 +1037,8 @@ impl<M: Mode> GraphicsQueue<M> {
         }
         let mut pass_delta = legacy::Cache::default();
         let plan = placement.as_ref().map(|p| p.0);
-        let automatic;
-        let slots = if let Some(plan) = plan {
-            plan.textures()
-        } else {
-            automatic = TexturePlacements::plan_excluding(frame, |id| self.external_texture(id));
-            &automatic
-        };
-        let staged = match self.stage(frame, &mut pass_delta, slots, plan) {
+        let slots = TexturePlacements::plan_with_hints(frame, plan, |id| self.external_texture(id));
+        let staged = match self.stage(frame, &mut pass_delta, &slots, plan) {
             Ok(staged) => staged,
             Err(failed) => {
                 // The earliest failure is the frame's answer. Where that failure is itself

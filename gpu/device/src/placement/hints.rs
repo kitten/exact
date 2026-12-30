@@ -18,6 +18,22 @@ pub struct PlacementReport {
 }
 
 impl TexturePlacements {
+    /// Reserve each explicit texture chain before assigning automatic slots.
+    /// Keep the checked plan separate so reports count only requested pairs.
+    pub fn plan_with_hints(
+        frame: &Frame,
+        explicit: Option<&PlacementPlan>,
+        external: impl Fn(u32) -> bool,
+    ) -> Self {
+        let Some(plan) = explicit else {
+            return Self::plan_excluding(frame, external);
+        };
+        let mut slots =
+            Self::plan_excluding(frame, |id| external(id) || plan.textures.root(id).is_some());
+        slots.0.extend(&plan.textures.0);
+        slots
+    }
+
     /// Suggest independent chains of frame-local textures. Hosts supplying
     /// external images must omit those pairs before submission.
     pub fn hints(frame: &Frame) -> Vec<PlacementHint> {
@@ -235,6 +251,33 @@ mod tests {
             2,
         );
         assert_eq!(check(&f, &[pair(1, 2)]).unwrap_err().command_index, 2);
+    }
+
+    #[test]
+    fn explicit_slots_leave_unrelated_textures_available() {
+        let texture = |id| Handle::new(id, 1);
+        let mut frame = Frame {
+            bytes: vec![],
+            commands: vec![],
+        };
+        for id in 0..5 {
+            frame.commands.push(CreateTexture(
+                texture(id),
+                atlas_texture(Size {
+                    width: 8,
+                    height: 8,
+                }),
+            ));
+            frame
+                .commands
+                .push(Destroy(Kind::Texture, Handle::new(id, 1)));
+        }
+        let external = |id| id == 3;
+        let hint = PlacementHint::Texture(texture(1), texture(4));
+        let checked = PlacementPlan::checked(&frame, &[hint], external).unwrap();
+        let slots = TexturePlacements::plan_with_hints(&frame, Some(&checked), external);
+        assert_eq!(slots.0, BTreeMap::from([(0, 0), (1, 1), (2, 0), (4, 1)]));
+        assert_eq!(checked.textures().0, BTreeMap::from([(1, 1), (4, 1)]));
     }
 
     #[test]

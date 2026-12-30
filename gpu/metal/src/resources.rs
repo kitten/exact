@@ -253,14 +253,15 @@ impl MetalDevice {
         placement: Option<&PlacementPlan>,
     ) -> Result<StagedResources, Refusal> {
         let automatic;
-        let slots = if let Some(plan) = placement {
+        let slots = if self.async_compute.is_none() {
+            automatic = TexturePlacements::plan_with_hints(frame, placement, |id| {
+                self.layer_memory.contains_key(&id)
+            });
+            &automatic
+        } else if let Some(plan) = placement {
             plan.textures()
         } else {
-            automatic = if self.async_compute.is_none() {
-                TexturePlacements::plan_excluding(frame, |id| self.layer_memory.contains_key(&id))
-            } else {
-                TexturePlacements::default()
-            };
+            automatic = TexturePlacements::default();
             &automatic
         };
         let mut staged = StagedResources::default();
