@@ -1,10 +1,12 @@
+mod hints;
 use crate::*;
+pub use hints::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Maps texture indices to the first texture occupying the same storage.
 /// Only a validated destroy releases storage. A view or group cannot access a
 /// destroyed texture. Presentation can retain a picture past the last command.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct TexturePlacements(BTreeMap<u32, u32>);
 
 impl TexturePlacements {
