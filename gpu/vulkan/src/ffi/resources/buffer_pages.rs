@@ -1,6 +1,16 @@
 use super::*;
 use crate::sparse_buffer::Pages;
 
+impl Memory {
+    /// Backing and byte origin for page bindings and allocation identity.
+    pub(super) fn binding(&self) -> (vk::DeviceMemory, u64) {
+        let allocation = self.allocation.as_ref().expect("live suballocation");
+        // SAFETY: Bindings retain the owning object until its final use retires.
+        // Snapshot keys are compared while borrowed and never exposed to hosts.
+        (unsafe { allocation.memory() }, allocation.offset())
+    }
+}
+
 pub(crate) struct Unbound {
     reserved: Reserved<Owned<vk::Buffer>>,
     needs: vk::MemoryRequirements,
@@ -92,12 +102,10 @@ impl Context {
         prior: u64,
     ) -> Result<Option<vk::Semaphore>> {
         let sync = buffer.pages.as_ref().unwrap();
-        let allocation = buffer.memory.allocation.as_ref().unwrap();
-        // SAFETY: The buffer owns the allocation until its last use retires.
-        let memory = unsafe { allocation.memory() };
+        let (memory, offset) = buffer.memory.binding();
         for bind in add.iter_mut() {
             bind.memory = memory;
-            bind.memory_offset += allocation.offset();
+            bind.memory_offset += offset;
         }
         let binds = |slice| {
             vk::SparseBufferMemoryBindInfo::default()

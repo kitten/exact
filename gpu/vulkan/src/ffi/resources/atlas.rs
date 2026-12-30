@@ -139,13 +139,11 @@ impl Context {
         prior: u64,
     ) -> Result<Option<vk::Semaphore>> {
         let sync = image.pages.as_ref().unwrap();
-        let allocation = image.owned_memory().allocation.as_ref().unwrap();
         if !add.is_empty() {
-            // SAFETY: The image retains this allocation until its last bind and use retire.
-            let memory = unsafe { allocation.memory() };
+            let (memory, offset) = image.owned_memory().binding();
             for bind in add.iter_mut() {
                 bind.memory = memory;
-                bind.memory_offset += allocation.offset();
+                bind.memory_offset += offset;
             }
         }
         let binds = |slice| {

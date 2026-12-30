@@ -14,10 +14,10 @@ impl Memory {
         } else {
             MemoryClass::Device
         };
+        let (key, offset) = self.binding();
         NativeAllocation {
-            // SAFETY: Identity comparison only, while the allocation is borrowed.
-            key: unsafe { allocation.memory() },
-            offset: allocation.offset(),
+            key,
+            offset,
             bytes: allocation.size(),
             class,
         }
