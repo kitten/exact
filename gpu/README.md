@@ -153,13 +153,37 @@ Mesh and tile pipelines staged together share loads of the same static library.
 Metal also caches up to 128 committed ordinary render pipeline states per
 device. Mesh, tile and archive pipelines bypass this cache.
 
-Destroying a private texture within a frame releases its storage
+### Native scratch storage and accounting
+
+By default, destroying a private texture within a frame releases its storage
 for a later creation with the same descriptor and mip count. Metal reuses one
 tracked texture per slot on the primary queue and skips reuse with asynchronous
 compute enabled. Vulkan binds compatible images to one suballocation and orders
 the transition before clearing the next image. Dedicated allocations and
 memoryless or lazily allocated attachments keep their existing paths.
 Presented textures and external layer memory are excluded individually.
+
+Use `submit_with_placement(id, frame, &hints)` on Metal or Vulkan to
+choose the handoffs explicitly. `TexturePlacements::hints(frame)` suggests
+matching frame-local texture pairs. Omit external images. Add
+`PlacementHint::Buffer(before, after)` for buffers with equal descriptors.
+Both handles must be created and destroyed in the frame. The first must be
+destroyed before the second is created. A chain may have several handoffs.
+An invalid plan returns a refusal before submission. Poll for normal device
+replies. On commit, the report counts reused and incompatible slots. Empty
+hints preserve ordinary submission.
+
+Metal joins auxiliary work before destruction, so explicit handoffs also work
+with asynchronous compute enabled. Vulkan retains the buffer's range history
+through the next zero fill. Both executors initialize each new owner.
+
+`allocation_snapshot()` reads live descriptors, charged ranges, retired
+allocations and transfer pools without waiting. Sum charged bytes once per
+snapshot. Backing IDs are local to that reading. Device totals, where
+available, can include driver allocations. Sample before and after completion
+to distinguish overlapping lifetimes. Reservations do not measure physical
+residency. At a loading boundary, `trim_idle_staging()` releases completed
+staging ranges and returns their byte count. Later uploads can allocate again.
 
 ### Sparse images and storage buffers
 
