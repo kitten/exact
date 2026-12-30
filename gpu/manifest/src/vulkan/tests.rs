@@ -142,6 +142,30 @@ fn a_stage_pair_is_refused_where_its_interface_or_a_limit_disagrees() {
 }
 
 #[test]
+fn visibility_ids_require_matching_uint_targets() {
+    use exact_gpu_device::{ColorTarget, Format};
+    let target = |format| ColorTarget {
+        format,
+        blend: None,
+        write_mask: 15,
+    };
+    let targets = [target(Format::R32Uint), target(Format::Rgba8Unorm)];
+    let accepts = |id, color| {
+        let fragment = StageInterface {
+            inputs: vec![],
+            outputs: vec![varying(0, id, 1), varying(1, color, 4)],
+        };
+        StageInterface::default()
+            .pair_for_targets(Some(&fragment), [64, 64, 4], &targets)
+            .is_ok()
+    };
+    assert!(accepts(ScalarKind::Uint, ScalarKind::Float));
+    assert!(!accepts(ScalarKind::Float, ScalarKind::Float));
+    assert!(!accepts(ScalarKind::Sint, ScalarKind::Float));
+    assert!(!accepts(ScalarKind::Uint, ScalarKind::Uint));
+}
+
+#[test]
 fn f16_spirv_capabilities_are_admitted_and_detected() {
     assert!(!base().requires_shader_f16());
     for cap in F16_CAPABILITIES {

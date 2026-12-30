@@ -189,7 +189,7 @@ impl Preflight<'_> {
             l.max_fragment_input_components,
             l.max_fragment_output_attachments,
         ];
-        stages[0].pair(stages.get(1).copied(), bounds, desc.targets.len())?;
+        stages[0].pair_for_targets(stages.get(1).copied(), bounds, &desc.targets)?;
         for vertex in &desc.vertices {
             if vertex.stride > u64::from(limits.max_vertex_input_binding_stride) {
                 return Err("Vulkan vertex stride limit; fix: reduce stride".into());

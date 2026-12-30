@@ -214,6 +214,32 @@ impl StageInterface {
         limits: [u32; 3],
         targets: usize,
     ) -> Result<(), String> {
+        self.check_pair(fragment, limits, |i| {
+            (i < targets).then_some(ScalarKind::Float)
+        })
+    }
+
+    /// Check outputs against actual attachment formats, including integer visibility targets.
+    pub fn pair_for_targets(
+        &self,
+        fragment: Option<&Self>,
+        limits: [u32; 3],
+        targets: &[exact_gpu_device::ColorTarget],
+    ) -> Result<(), String> {
+        self.check_pair(fragment, limits, |i| {
+            targets.get(i).map(|t| match t.format {
+                exact_gpu_device::Format::R32Uint => ScalarKind::Uint,
+                _ => ScalarKind::Float,
+            })
+        })
+    }
+
+    fn check_pair(
+        &self,
+        fragment: Option<&Self>,
+        limits: [u32; 3],
+        target: impl Fn(usize) -> Option<ScalarKind>,
+    ) -> Result<(), String> {
         let components = |list: &[Varying]| list.last().map_or(0, |v| (v.location + 1) * 4);
         let fragment = fragment.map_or(Ok(None), |f| self.feeds(f).map(|()| Some(f)))?;
         let outputs = fragment.map_or(&[][..], |f| &f.outputs);
@@ -221,10 +247,10 @@ impl StageInterface {
             || fragment.is_some_and(|f| components(&f.inputs) > limits[1])
             || outputs.iter().any(|o| {
                 o.location >= limits[2]
-                    || ((o.location as usize) < targets && o.kind != ScalarKind::Float)
+                    || target(o.location as usize).is_some_and(|kind| kind != o.kind)
             })
         {
-            return Err("Vulkan stage interface exceeds the device's limits or a target's type; fix: use fewer locations or float outputs".into());
+            return Err("Vulkan stage interface exceeds the device's limits or a target's type; fix: reduce locations or match each color target’s scalar kind".into());
         }
         Ok(())
     }
