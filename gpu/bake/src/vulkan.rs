@@ -1,5 +1,7 @@
 #[path = "coordinate_one.rs"]
 mod coordinate_one;
+#[path = "workgroup.rs"]
+mod workgroup;
 use crate::reflect::{Shader, interfaces};
 use exact_gpu_device::VertexLayout;
 use exact_gpu_manifest::{check_vertex_layout, vertex_layouts_digest, vulkan::BakedVulkanShader};
@@ -213,6 +215,9 @@ pub(crate) fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String
         let mut words = spv::write_vec(&shader.module, &shader.info, &options, Some(&pipeline))
             .map_err(|e| format!("Vulkan shader translation of {}: {e}", entry.name))?;
         coordinate_one::match_coordinate_type(&mut words);
+        if entry.stage == naga::ShaderStage::Compute {
+            workgroup::implicit_layout(&mut words);
+        }
         crate::specialize::spirv(shader, modules.len(), &mut words)?;
         crate::inspect::spirv(shader, modules.len(), &words)?;
         modules.push(words);
@@ -353,6 +358,16 @@ mod tests {
         let validator = pinned_validator();
         bake_vulkan(ATOMIC_DEPTH, &[], &validator).unwrap();
         bake_vulkan(SUBGROUP, &[&[]], &validator).unwrap();
+        bake_vulkan(
+            "struct Cell { value: u32 }
+             var<workgroup> block: array<Cell, 16>;
+             @compute @workgroup_size(16) fn fill(@builtin(local_invocation_index) i: u32) {
+                 block[i].value = i;
+             }",
+            &[&[]],
+            &validator,
+        )
+        .unwrap();
         let artifact = bake_vulkan(SHADER, &[&[]], &validator).unwrap();
         assert_eq!(artifact.modules[0][1], 0x0001_0300);
         artifact.verify().unwrap();
