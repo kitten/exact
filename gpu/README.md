@@ -170,8 +170,9 @@ matching frame-local texture pairs. Omit external images. Add
 Both handles must be created and destroyed in the frame. The first must be
 destroyed before the second is created. A chain may have several handoffs.
 An invalid plan returns a refusal before submission. Poll for normal device
-replies. On commit, the report counts reused and incompatible slots. Empty
-hints preserve ordinary submission.
+replies. On commit, the report counts reused and incompatible slots among
+the hints. A refused frame reports zero for both counts. Empty hints
+preserve ordinary submission.
 
 Metal joins auxiliary work before destruction, so explicit handoffs also work
 with asynchronous compute enabled. Vulkan retains the buffer's range history

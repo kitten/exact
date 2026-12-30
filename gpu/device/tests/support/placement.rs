@@ -76,7 +76,18 @@ pub fn check<D: Device>(
     assert!(submit(&mut device, SubmissionId(1), &f, &[invalid]).is_err());
     assert!(device.poll().is_empty());
     assert!(snapshot(&device).unwrap().live.is_empty());
-    let report = submit(&mut device, SubmissionId(2), &f, &hints).unwrap();
+    // Valid handoffs cannot make an invalid frame count as placed.
+    f.commands
+        .push(Destroy(Kind::Buffer, Handle::new(9, device.generation())));
+    let refused = submit(&mut device, SubmissionId(2), &f, &hints).unwrap();
+    assert_eq!(refused, PlacementReport::default());
+    let replies = device.poll();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].submission, SubmissionId(2));
+    assert!(matches!(replies[0].body, ReplyBody::Refused(_)));
+    assert!(snapshot(&device).unwrap().live.is_empty());
+    f.commands.pop();
+    let report = submit(&mut device, SubmissionId(3), &f, &hints).unwrap();
     assert_eq!(report.reused + report.fallback, 2);
     assert!(report.reused >= 1);
     let mut received = [false; 4];
@@ -88,7 +99,7 @@ pub fn check<D: Device>(
             "timed out waiting for handoff readbacks {received:?}"
         );
         for reply in device.poll() {
-            assert_eq!(reply.submission, SubmissionId(2));
+            assert_eq!(reply.submission, SubmissionId(3));
             match reply.body {
                 ReplyBody::Committed => {
                     assert!(!committed);

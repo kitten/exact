@@ -39,6 +39,7 @@ impl<M: Mode> GraphicsQueue<M> {
             None,
         ) {
             self.reply(id, ReplyBody::Refused(refusal));
+            return Ok(PlacementReport::default());
         }
         Ok(report)
     }

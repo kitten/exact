@@ -724,7 +724,7 @@ impl MetalDevice {
         id: SubmissionId,
         frame: &Frame,
         checked: Result<CheckedFrame, Refusal>,
-    ) {
+    ) -> bool {
         #[cfg(debug_assertions)]
         let before = self.count;
         #[cfg(debug_assertions)]
@@ -745,7 +745,7 @@ impl MetalDevice {
         if let (Some(inspected), Err(refusal)) = (inspection, &outcome) {
             self.fault(inspected, refusal.reason.clone());
         }
-        self.submit_outcome(id, cleanup.into_inner(), outcome);
+        let accepted = self.submit_outcome(id, cleanup.into_inner(), outcome);
         #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
         if self.seed == tests::Seed::EagerPollDeadline && self.has_pending_work() {
             let _ = self.poll_deadline();
@@ -754,6 +754,7 @@ impl MetalDevice {
         {
             self.frame_record.calls = self.count.since(before);
         }
+        accepted
     }
     fn check(&self, frame: &Frame) -> Result<CheckedFrame, Refusal> {
         let scan = match self.preflight(frame) {
@@ -1207,7 +1208,7 @@ impl MetalDevice {
         id: SubmissionId,
         failed: Option<ffi::FailedEncoding>,
         outcome: Result<(), Refusal>,
-    ) {
+    ) -> bool {
         if let Some(encoder) = failed {
             self.failed_encoding = Some(encoder);
             self.fault(
@@ -1215,8 +1216,12 @@ impl MetalDevice {
                 "Metal encoder could not close; fix: recover the device".into(),
             );
             self.lose_device();
+            false
         } else if let Err(r) = outcome {
             self.reply(id, ReplyBody::Refused(r));
+            false
+        } else {
+            true
         }
     }
     fn reap(&mut self, inspection: &mut Option<SubmissionId>) -> Result<(), String> {

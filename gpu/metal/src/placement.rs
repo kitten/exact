@@ -17,7 +17,9 @@ impl MetalDevice {
             return Ok(PlacementReport::default());
         }
         let plan = PlacementPlan::checked(frame, hints, |i| self.layer_memory.contains_key(&i))?;
-        self.submit_checked(Some(&plan), id, frame, self.check(frame));
+        if !self.submit_checked(Some(&plan), id, frame, self.check(frame)) {
+            return Ok(PlacementReport::default());
+        }
         // Identical descriptors reuse the same tracked native object even
         // when the root itself was allocated outside a placement heap.
         Ok(PlacementReport {

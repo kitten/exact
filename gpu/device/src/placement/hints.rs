@@ -9,7 +9,7 @@ pub enum PlacementHint {
     Buffer(Handle<Buffer>, Handle<Buffer>),
 }
 
-/// Counts for a staged submission. Device replies determine whether it committed.
+/// Counts for explicit handoffs. A refused submission reports zero for both.
 /// A driver requiring dedicated or incompatible storage gets separate allocations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlacementReport {
