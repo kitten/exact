@@ -556,6 +556,13 @@ impl<M: Mode> GraphicsQueue<M> {
         self.layer_memory.insert(texture.index, memory.clone());
     }
 
+    /// Whether poll still needs to retire GPU work for this submission ID.
+    /// Committed only acknowledges acceptance. Drain poll replies for faults
+    /// and device loss before interpreting an empty flight as success.
+    pub fn submission_in_flight(&self, id: SubmissionId) -> bool {
+        self.loss.is_none() && self.flight.iter().any(|flight| flight.id == id)
+    }
+
     /// Whether queue submissions, retirements or replies remain for Device::poll.
     /// A lost queue retains its objects until recovery, not until another poll.
     pub fn has_pending_work(&self) -> bool {

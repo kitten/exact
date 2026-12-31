@@ -618,6 +618,13 @@ impl MetalDevice {
             || !self.replies.is_empty()
             || self.feedback.has_pending()
     }
+    /// Whether poll still needs to retire GPU work for this submission ID.
+    /// Committed only acknowledges acceptance. Drain poll replies for faults
+    /// and device loss before interpreting an empty flight as success.
+    pub fn submission_in_flight(&self, id: SubmissionId) -> bool {
+        !self.lost && self.flight.iter().any(|flight| flight.submission == id)
+    }
+
     /// Command buffers committed and not yet reaped: at most the three of the
     /// ring, as a submission past them waits for the oldest.
     pub fn commands_in_flight(&self) -> usize {
