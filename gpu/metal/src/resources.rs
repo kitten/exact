@@ -47,6 +47,7 @@ pub(super) enum Object {
     Sampler(Obj<dyn MTLSamplerState>),
 }
 pub(super) struct ComputeState {
+    pub rays: Option<ffi::rays::Structures>,
     pub buffers: Box<[(u32, u32, bool)]>,
     pub state: Obj<dyn MTLComputePipelineState>,
     pub slots: MetalStageSlots,

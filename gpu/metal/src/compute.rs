@@ -89,22 +89,32 @@ impl MetalDevice {
     ) -> Result<ComputeState, String> {
         let (held, libraries) = lookup(&mut self.shaders, key, name, &self.mesh_programs)?;
         let slots = held.slots;
-        let state = match libraries.compute.get(&held.library) {
-            Some(Pipeline::Ready(state)) => state.clone(),
-            Some(Pipeline::Pending(result)) => {
-                let compiled = result.recv();
-                libraries.compute.remove(&held.library);
-                compiled.map_err(|_| "Metal compute compilation ended without a result")??
+        let (state, rays) = if let Some(scene) = &self.rays
+            && let Some(kernel) = scene.kernels.get(&(key, name.to_vec()))
+        {
+            if slots.bindings.iter().any(|slot| slot.buffer == Some(29)) {
+                return Err("ray query requires free Metal buffer 29".into());
             }
-            None => {
-                let function = ffi::stage_function(
-                    &libraries.raw[held.library],
-                    &slots.entry_msl,
-                    &libraries.constants,
-                )?;
-                self.count.pipelines_created(1);
-                ffi::compute_pipeline(&self.raw, &function)?
-            }
+            (kernel.clone(), Some(scene.structures.clone()))
+        } else {
+            let state = match libraries.compute.get(&held.library) {
+                Some(Pipeline::Ready(state)) => state.clone(),
+                Some(Pipeline::Pending(result)) => {
+                    let compiled = result.recv();
+                    libraries.compute.remove(&held.library);
+                    compiled.map_err(|_| "Metal compute compilation ended without a result")??
+                }
+                None => {
+                    let function = ffi::stage_function(
+                        &libraries.raw[held.library],
+                        &slots.entry_msl,
+                        &libraries.constants,
+                    )?;
+                    self.count.pipelines_created(1);
+                    ffi::compute_pipeline(&self.raw, &function)?
+                }
+            };
+            (state, None)
         };
         let [wx, wy, wz] = slots.workgroup_size;
         let total = u64::from(wx)
@@ -117,10 +127,12 @@ impl MetalDevice {
                 slots.workgroup_size
             ));
         }
-        libraries
-            .compute
-            .entry(held.library)
-            .or_insert_with(|| Pipeline::Ready(state.clone()));
+        if rays.is_none() {
+            libraries
+                .compute
+                .entry(held.library)
+                .or_insert_with(|| Pipeline::Ready(state.clone()));
+        }
         let buffers = held
             .entry
             .bindings
@@ -134,6 +146,7 @@ impl MetalDevice {
             })
             .collect();
         Ok(ComputeState {
+            rays,
             buffers,
             state,
             slots: slots.clone(),
@@ -203,6 +216,9 @@ fn encode_pass(
                 }
                 let p = r.compute_pipeline(h.index);
                 enc.setComputePipelineState(&p.state);
+                if let Some(rays) = &p.rays {
+                    rays.bind(enc);
+                }
                 count.pipeline_sets(1);
                 pipeline = Some((h.index, p));
                 pipeline_dirty = true;

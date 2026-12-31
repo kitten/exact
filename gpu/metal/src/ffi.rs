@@ -14,6 +14,7 @@ pub(super) fn native<T>(operation: &str, run: impl FnOnce() -> T) -> Result<T, S
 
 mod atlas;
 mod compute;
+pub(crate) mod rays;
 pub(super) use atlas::*;
 mod encode;
 mod layer_memory;

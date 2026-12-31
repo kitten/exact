@@ -162,6 +162,7 @@ pub type PacedVulkanDevice = GraphicsQueue<presentation_mode::Paced>;
 
 /// Shared device implementation, selected by its presentation mode.
 pub struct GraphicsQueue<M: Mode> {
+    rays: Option<Rc<ffi::rays::Scene>>,
     cx: Rc<ffi::Context>,
     command_pools: M::PoolCache,
     async_passes: std::collections::BTreeSet<u32>,
@@ -292,6 +293,7 @@ impl<M: Mode> GraphicsQueue<M> {
             mode
         };
         Ok(Self {
+            rays: None,
             command_pools: Default::default(),
             cx,
             formats,

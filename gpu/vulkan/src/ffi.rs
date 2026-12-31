@@ -13,6 +13,7 @@ mod commands;
 mod lanes;
 pub(crate) use lanes::Lanes;
 mod compute;
+pub(crate) mod rays;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 pub(crate) use commands::DedicatedPools;
 pub(crate) use commands::PoolCache;
@@ -377,6 +378,7 @@ pub(super) struct Context {
     memory: RefCell<Option<MemoryPools>>,
     extensions: Extensions,
     counted: Option<khr::draw_indirect_count::Device>,
+    pub(crate) rays: bool,
     pub(crate) mesh_api: Option<ext::mesh_shader::Device>,
     pub profile: Profile,
     rate_2x2: bool,
@@ -586,6 +588,7 @@ impl Context {
             counted: requested
                 .has(exact_gpu_device::Capability::MultiDrawIndirectCount)
                 .then(|| khr::draw_indirect_count::Device::new(&instance.raw, &raw)),
+            rays: a.rays,
             mesh_api: mesh.then(|| ext::mesh_shader::Device::new(&instance.raw, &raw)),
             wsi,
             instance,

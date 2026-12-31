@@ -688,6 +688,7 @@ impl Pipeline {
 }
 
 pub(super) struct ComputeState {
+    pub rays: Option<Rc<ffi::rays::Scene>>,
     pub raw: ffi::Owned<vk::Pipeline>,
     pub layout: Rc<PipelineLayout>,
     pub checks: Rc<crate::preflight::ComputeChecks>,
@@ -1235,10 +1236,38 @@ impl<M: Mode> GraphicsQueue<M> {
                         .ok_or_else(|| {
                             fail("missing replacement compute shader".to_string().into())
                         })?;
+                    let mut module = shader.modules[idx].raw;
+                    let mut layout = layout;
+                    let mut rays = None;
+                    if let Some(scene) = &self.rays
+                        && let Some(replacement) = scene
+                            .kernels
+                            .get(&(shader.artifact.reflection.key, name.to_vec()))
+                    {
+                        if layout.groups.len() != 1 {
+                            return Err(fail(
+                                "ray compute requires one portable bind group"
+                                    .to_string()
+                                    .into(),
+                            ));
+                        }
+                        let sets = [layout.groups[0].raw.raw, scene.layout.raw];
+                        let raw = cx
+                            .pipeline_layout(
+                                &vk::PipelineLayoutCreateInfo::default().set_layouts(&sets),
+                            )
+                            .map_err(|e| fail(e.into()))?;
+                        layout = Rc::new(PipelineLayout {
+                            raw,
+                            groups: layout.groups.clone(),
+                        });
+                        module = replacement.raw;
+                        rays = Some(scene.clone());
+                    }
                     let cname = CString::new(name).expect("preflight refused a null byte");
                     let stage = vk::PipelineShaderStageCreateInfo::default()
                         .stage(vk::ShaderStageFlags::COMPUTE)
-                        .module(shader.modules[idx].raw)
+                        .module(module)
                         .name(&cname);
                     let constants = shader.constants.as_deref().map(Specialization::info);
                     let stage = if let Some(info) = &constants {
@@ -1256,6 +1285,7 @@ impl<M: Mode> GraphicsQueue<M> {
                         .expect("validated compute entry")
                         .clone();
                     Object::ComputePipeline(Rc::new(ComputeState {
+                        rays,
                         raw,
                         layout,
                         checks,

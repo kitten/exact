@@ -141,6 +141,7 @@ pub(super) struct Adapter {
     pub profile: Profile,
     pub rate_2x2: bool,
     pub visibility: crate::VisibilityReduction,
+    pub rays: bool,
     pub sampled_indexing: bool,
     pub image_atomic32: bool,
     pub sparse_images: bool,
@@ -401,6 +402,7 @@ impl Adapter {
                     None
                 },
                 properties,
+                rays: false,
                 driver_id: (about.driver_id.as_raw() != 0).then_some(about.driver_id),
                 profile,
                 rate_2x2: rate.pipeline_fragment_shading_rate != 0
@@ -574,12 +576,26 @@ impl Adapter {
         }
         #[cfg(test)]
         crate::model::device(&features);
+        let mut address =
+            vk::PhysicalDeviceBufferDeviceAddressFeatures::default().buffer_device_address(true);
+        let mut accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
+            .acceleration_structure(true);
+        let mut query = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+        if self.rays {
+            extensions.extend(rays::EXTENSIONS.map(|n| n.as_ptr()));
+        }
         let mut info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
             .enabled_features(&features);
         let mut sparse_requirements =
             vk::PhysicalDeviceMaintenance4Features::default().maintenance4(true);
+        if self.rays {
+            info = info
+                .push_next(&mut address)
+                .push_next(&mut accel)
+                .push_next(&mut query);
+        }
         if self.sparse_requirements {
             info = info.push_next(&mut sparse_requirements);
         }

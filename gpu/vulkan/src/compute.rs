@@ -130,6 +130,10 @@ pub(super) fn pass(
                         count.descriptor_binds(1);
                     }
                 }
+                if all && let Some(scene) = &p.rays {
+                    encoder.bind_compute_group(layout, 1, scene.set, &[]);
+                    count.descriptor_binds(1);
+                }
                 match c {
                     Command::DispatchWorkgroups(x, y, z) => encoder.dispatch(*x, *y, *z),
                     Command::DispatchWorkgroupsIndirect(buf, offset) => {

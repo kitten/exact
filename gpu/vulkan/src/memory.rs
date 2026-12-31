@@ -46,7 +46,14 @@ impl<M: Mode> GraphicsQueue<M> {
             .map(|(_, a)| (a.key, a.bytes))
             .collect();
         let (allocated, reserved) = self.cx.pool_bytes();
-        totals::totals(&mut result, allocated, reserved, lazy.values().sum())?;
+        // Acceleration structures have dedicated device-address allocations outside both pools.
+        let rays = self.rays.as_ref().map_or(0, |s| s.reserved);
+        totals::totals(
+            &mut result,
+            allocated + rays,
+            reserved + rays,
+            lazy.values().sum(),
+        )?;
         Ok(result)
     }
 
