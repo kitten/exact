@@ -20,7 +20,7 @@ pub(super) fn pass(
     r: &Resources<'_>,
     desc: &ComputePassDesc,
     rest: &[Command],
-    mut group: Option<&mut std::collections::BTreeSet<(u32, u32)>>,
+    mut group_outputs: Option<&mut std::collections::BTreeSet<(u32, u32)>>,
     count: &mut Counters,
 ) -> Result<usize, ffi::Error> {
     lap!(encoder.cx, Record);
@@ -88,7 +88,7 @@ pub(super) fn pass(
                         }
                         // Keep the first write pending. The next consumer's
                         // normal barrier covers all earlier compute writes.
-                        if let Some(outputs) = group.as_mut()
+                        if let Some(outputs) = group_outputs.as_mut()
                             && !outputs.insert((img.texture, img.base_mip))
                         {
                             continue;
