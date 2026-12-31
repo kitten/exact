@@ -42,15 +42,3 @@ mod tests {
         }
     }
 }
-
-#[test]
-fn recycled_timeline_starts_after_the_previous_join_and_cannot_wrap() {
-    let mut base = 0;
-    for last in [16, 32, 48] {
-        base = policy::next_base(base, 8).unwrap();
-        assert_eq!(base, last);
-    }
-    assert_eq!(policy::next_base(u64::MAX - 4, 1), Some(u64::MAX - 2));
-    assert_eq!(policy::next_base(u64::MAX - 3, 1), None);
-    assert_eq!(policy::next_base(u64::MAX, 1), None);
-}

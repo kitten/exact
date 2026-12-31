@@ -39,12 +39,3 @@ impl Access {
         hazard(&self.images, &other.images) || hazard(&self.buffers, &other.buffers)
     }
 }
-
-// Each fork signals ready on graphics, then done on compute. Pool resets
-// preserve the semaphore, so reserve a full new range after the last join.
-pub(crate) fn next_base(base: u64, forks: u64) -> Option<u64> {
-    let span = forks.checked_mul(2)?;
-    let next = base.checked_add(span)?;
-    next.checked_add(span)?;
-    Some(next)
-}

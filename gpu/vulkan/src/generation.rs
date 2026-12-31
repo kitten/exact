@@ -85,7 +85,6 @@ impl<M: Mode> GraphicsQueue<M> {
             s.release(rule);
         }
         self.flight.clear();
-        self.retired_lanes = None;
         self.retired.clear();
         self.present_drawer = None;
         if let Some(ts) = &mut self.timestamps {
@@ -303,7 +302,6 @@ impl<M: Mode> Drop for GraphicsQueue<M> {
         std::mem::forget((
             self.cx.clone(),
             self.command_pools.clone(),
-            self.retired_lanes.take(),
             std::mem::take(&mut self.surfaces),
             std::mem::take(&mut self.flight),
             std::mem::take(&mut self.retired),
