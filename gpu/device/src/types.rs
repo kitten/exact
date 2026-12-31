@@ -564,11 +564,13 @@ pub fn disjoint_compute_len(
             }
             rest = body;
         }
-        while let [
-            SetComputePipeline(_) | SetComputeBindGroup(..) | SetComputeBindGroupOffsets(..),
-            body @ ..,
-        ] = rest
-        {
+        while let [command, body @ ..] = rest {
+            match command {
+                SetComputePipeline(_) | SetComputeBindGroup(..) => {}
+                #[cfg(not(target_arch = "wasm32"))]
+                SetComputeBindGroupOffsets(..) => {}
+                _ => break,
+            }
             rest = body;
         }
         let [

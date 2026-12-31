@@ -91,6 +91,7 @@ type PacedVulkanDevice = GraphicsQueue<presentation_mode::Paced>;
 struct GraphicsQueue<M: Mode> {
     cx: Rc<ffi::Context>,
     command_pools: M::PoolCache,
+    retired_lanes: Option<()>,
     surfaces: BTreeMap<u32, present::Surface>,
     mode: M,
     offscreen: BTreeMap<u32, Size>,
@@ -131,6 +132,7 @@ impl<M: Mode> GraphicsQueue<M> {
         Self {
             cx,
             command_pools: Default::default(),
+            retired_lanes: None,
             surfaces: Default::default(),
             mode: M::default(),
             offscreen: Default::default(),
