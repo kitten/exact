@@ -940,16 +940,24 @@ impl<M: Mode> GraphicsQueue<M> {
             live: &self.passes,
             pending: pass_delta,
         };
-        let pass_count = frame
-            .commands
-            .iter()
-            .filter(|c| {
-                matches!(
-                    c,
-                    Command::BeginRenderPass(..) | Command::BeginComputePass(..)
-                )
-            })
-            .count();
+        let measure_passes = self
+            .table
+            .capabilities
+            .contains(Capabilities::TIMESTAMP_QUERIES);
+        let pass_count = if measure_passes {
+            frame
+                .commands
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        c,
+                        Command::BeginRenderPass(..) | Command::BeginComputePass(..)
+                    )
+                })
+                .count()
+        } else {
+            0
+        };
         let mut ts_sub = if let Some(ts) = &mut self.timestamps
             && (pass_count > 0 || ts.measure_elapsed)
         {
@@ -989,7 +997,7 @@ impl<M: Mode> GraphicsQueue<M> {
             &mut self.present_drawer,
             #[cfg(feature = "borrowed-presentation")]
             target.map(|target| (target, &self.formats)),
-            ts_sub.as_mut(),
+            ts_sub.as_mut().filter(|_| measure_passes),
             &mut self.counters,
         );
         let encode::Recording {
@@ -1220,13 +1228,20 @@ impl<M: Mode> GraphicsQueue<M> {
                     self.retired.push_back((self.serial, object));
                 }
                 Command::CreateRenderPipeline(h, _) => self.reply(id, ReplyBody::PipelineReady(*h)),
-                Command::BeginRenderPass(pass) if self.timestamps.is_none() => self.reply(
-                    id,
-                    ReplyBody::PassTime {
-                        pass: pass.pass,
-                        nanos: None,
-                    },
-                ),
+                Command::BeginRenderPass(pass)
+                    if !self
+                        .table
+                        .capabilities
+                        .contains(Capabilities::TIMESTAMP_QUERIES) =>
+                {
+                    self.reply(
+                        id,
+                        ReplyBody::PassTime {
+                            pass: pass.pass,
+                            nanos: None,
+                        },
+                    )
+                }
                 Command::Present { target } => picture = Some(target),
                 _ => {}
             }

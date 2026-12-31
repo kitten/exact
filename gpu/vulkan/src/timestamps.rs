@@ -11,16 +11,21 @@ pub struct VulkanSubmission {
 }
 
 impl<M: Mode> GraphicsQueue<M> {
-    /// With TIMESTAMP_QUERIES, bracket future GPU work including transfer-only submissions.
+    /// Bracket future GPU work including transfer-only submissions.
+    /// On supported queues without TIMESTAMP_QUERIES this records just the
+    /// start and final join, leaving pass replies and encoding unchanged.
     pub fn measure_gpu_elapsed(&mut self, enabled: bool) {
+        if enabled && self.cx.profile.timestamp_queries {
+            self.timestamps.get_or_insert_with(Timestamps::default);
+        }
         if let Some(ts) = &mut self.timestamps {
             ts.measure_elapsed = enabled;
             ts.recent.clear();
         }
     }
 
-    /// Clip each future pass to the preceding pass end in its command buffer.
-    /// This attributes overlap to the earlier pass without serializing GPU work.
+    /// Clip each future pass to the preceding recorded pass end in this submission.
+    /// This uses recording order, including across forks. It does not identify queue idle time.
     pub fn exclude_pass_overlap(&mut self, enabled: bool) {
         if let Some(ts) = &mut self.timestamps {
             ts.exclude_overlap = enabled;
@@ -90,6 +95,15 @@ pub(super) struct Timestamps {
     recent: VecDeque<VulkanSubmission>,
 }
 
+fn query_count(passes: usize, whole: bool) -> u32 {
+    let slots = if passes == 0 {
+        0
+    } else {
+        (passes * 2).next_power_of_two().max(64)
+    };
+    (slots + 2 * usize::from(whole)) as u32
+}
+
 impl Timestamps {
     pub(super) fn begin(
         &mut self,
@@ -97,12 +111,9 @@ impl Timestamps {
         encoder: &ffi::Encoder,
         expected_passes: usize,
     ) -> Result<Submission, ffi::Error> {
-        let cap_passes = expected_passes.clamp(1, MAX_TIMESTAMP_PASSES);
+        let cap_passes = expected_passes.min(MAX_TIMESTAMP_PASSES);
         let extra = usize::from(self.measure_elapsed);
-        let needed = (cap_passes * 2)
-            .next_power_of_two()
-            .clamp(64, MAX_TIMESTAMP_PASSES * 2) as u32
-            + 2 * extra as u32;
+        let needed = query_count(cap_passes, self.measure_elapsed);
         let pool = match self.free.iter().position(|p| p.capacity() >= needed) {
             Some(index) => self.free.swap_remove(index),
             None => cx.query_pool(needed)?,
@@ -208,6 +219,14 @@ fn pass_nanos(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_timing_uses_just_one_pair_without_pass_queries() {
+        assert_eq!(query_count(0, true), 2);
+        assert_eq!(query_count(1, false), 64);
+        assert_eq!(query_count(42, true), 130);
+        assert_eq!(query_count(MAX_TIMESTAMP_PASSES, true), 4098);
+    }
 
     #[test]
     fn pass_overlap_is_local_to_a_submission_and_handles_wrap() {
