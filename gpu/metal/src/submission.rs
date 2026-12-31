@@ -75,6 +75,12 @@ impl MetalDevice {
         self.measurements.clear();
     }
 
+    /// For offline captures, keep GPU spans of successive submissions disjoint.
+    /// The CPU can still encode ahead. Only applies with elapsed timing enabled.
+    pub fn separate_measured_submissions(&mut self, enabled: bool) {
+        self.separate_intervals = enabled;
+    }
+
     /// The three most recently retired GPU submissions cover the in-flight limit.
     pub fn submission_metrics(&self, id: SubmissionId) -> Option<MetalSubmission> {
         self.measurements.iter().rev().find(|m| m.id == id).copied()
