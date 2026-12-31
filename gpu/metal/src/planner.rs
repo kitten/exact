@@ -207,8 +207,12 @@ pub(super) fn batch_end(
     r: &Resources,
     select: Option<&Selection>,
     discarded: &[(u32, u32)],
+    group_start: Option<u32>,
 ) -> usize {
     while let [Command::BeginComputePass(pass), tail @ ..] = &commands[end + 1..] {
+        if Some(pass.pass) == group_start {
+            break;
+        }
         // A read or write of discarded contents needs a defining clear
         // outside this encoder. Unrelated attachments can stay discarded.
         if !discarded.is_empty()

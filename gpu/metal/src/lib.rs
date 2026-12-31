@@ -188,6 +188,7 @@ pub struct MetalDevice {
     adapter: AdapterIdentity,
     queue: Obj<dyn MTLCommandQueue>,
     async_compute: Option<planner::Selection>,
+    disjoint: Vec<u32>,
     rate_maps: BTreeMap<u32, rate::RateMap>,
     tile_programs: BTreeMap<Option<ShaderKey>, &'static [TileProgram]>,
     mesh_programs: mesh::Programs,
@@ -317,6 +318,7 @@ impl MetalDevice {
             Ok(Self {
                 auxiliary_queue: None,
                 async_compute: None,
+                disjoint: Vec::new(),
                 rate_maps: BTreeMap::new(),
                 tile_programs: BTreeMap::new(),
                 mesh_programs: mesh::Programs::default(),
@@ -511,6 +513,13 @@ impl MetalDevice {
         self.select_compute(select.map(planner::Selection::Entries));
     }
 
+    /// Replace the ordered group of single-dispatch passes allowed to overlap.
+    /// The caller must guarantee distinct output texels, read-only buffers
+    /// and no dependencies between members. An empty slice disables grouping.
+    pub fn set_disjoint_compute_passes(&mut self, passes: &[u32]) {
+        self.disjoint = passes.to_vec();
+    }
+
     /// Nominate pass IDs for overlap, replacing the previous selection.
     /// The planner still checks physical dependencies. An empty slice disables overlap.
     pub fn set_async_compute_passes(&mut self, passes: &[u32]) {
@@ -701,6 +710,7 @@ impl MetalDevice {
                 self.thread.host.then(|| self.raw.clone()),
             )?;
             next.select_compute(self.async_compute.clone());
+            next.disjoint.clone_from(&self.disjoint);
             next.restore_rate_maps(self)?;
             next.restore_tile_programs(self)?;
             #[cfg(target_os = "macos")]

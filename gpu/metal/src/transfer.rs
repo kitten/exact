@@ -521,6 +521,22 @@ impl Transfers {
                         .timestamps
                         .as_mut()
                         .and_then(|sub| sub.attach_pass(pass.pass));
+                    // Keep a group inside the current queue-join interval. All
+                    // members use the views defined above. Time them as one unit.
+                    let join = pending.iter().map(|(at, _)| *at).max().unwrap_or(0);
+                    let window = &iter.as_slice()[..iter.len() - join];
+                    if let Some(n) = disjoint_compute_len(&device.disjoint, pass, window) {
+                        compute::compute(
+                            scope,
+                            &window[..n - 1],
+                            &r,
+                            sample,
+                            true,
+                            &mut device.count,
+                        )?;
+                        iter.nth(n - 1);
+                        continue;
+                    }
                     let following = &iter.as_slice()[end + 1..];
                     let auxiliary = device.auxiliary_queue.as_ref().and_then(|queue| {
                         let select = device.async_compute.as_ref()?;
@@ -545,7 +561,7 @@ impl Transfers {
                             cmd,
                             cleanup: scope.cleanup,
                         };
-                        compute::compute(&side, commands, &r, sample, &mut device.count)?;
+                        compute::compute(&side, commands, &r, sample, false, &mut device.count)?;
                         cmd.encodeSignalEvent_value(&event, 2);
                         device.count.events_signaled(2);
                         self.auxiliary_passes += 1;
@@ -553,15 +569,13 @@ impl Transfers {
                         iter.nth(end);
                     } else {
                         let end = if !timed {
-                            // Each join is the remaining command count immediately
-                            // before the first dependent pass or transfer.
-                            let join = pending.iter().map(|(at, _)| *at).max().unwrap_or(0);
                             planner::batch_end(
-                                &iter.as_slice()[..iter.len() - join],
+                                window,
                                 end,
                                 &r,
                                 device.async_compute.as_ref(),
                                 &discarded,
+                                device.disjoint.first().copied(),
                             )
                         } else {
                             end
@@ -571,6 +585,7 @@ impl Transfers {
                             &iter.as_slice()[..end],
                             &r,
                             sample,
+                            false,
                             &mut device.count,
                         )?;
                         iter.nth(end);

@@ -165,6 +165,7 @@ pub struct GraphicsQueue<M: Mode> {
     cx: Rc<ffi::Context>,
     command_pools: M::PoolCache,
     async_passes: std::collections::BTreeSet<u32>,
+    disjoint: Vec<u32>,
     replay_state: ReplayState,
     table: ResourceTable,
     mode: M,
@@ -245,6 +246,13 @@ impl<M: Mode> GraphicsQueue<M> {
         self.cx.compute_family()
     }
 
+    /// Replace the ordered group of single-dispatch passes allowed to overlap.
+    /// The caller must guarantee distinct output texels, read-only buffers
+    /// and no dependencies between members. An empty slice disables grouping.
+    pub fn set_disjoint_compute_passes(&mut self, passes: &[u32]) {
+        self.disjoint = passes.to_vec();
+    }
+
     /// Replace the graph pass nominations. Without a second family the
     /// graph still executes in order on the graphics queue.
     pub fn set_async_compute_passes(&mut self, passes: &[u32]) {
@@ -311,6 +319,7 @@ impl<M: Mode> GraphicsQueue<M> {
             validation,
             timeline,
             async_passes: Default::default(),
+            disjoint: Vec::new(),
             loss: None,
             counters: Counters::default(),
             cache: Default::default(),
@@ -650,6 +659,7 @@ impl<M: Mode> GraphicsQueue<M> {
             .map_err(failed)?;
         next.belt.readback = self.belt.readback;
         next.async_passes.clone_from(&self.async_passes);
+        next.disjoint.clone_from(&self.disjoint);
         #[cfg(all(test, feature = "surface-tests"))]
         if let Some(b) = &mut self.cx.trace.borrow_mut().boundary {
             b.next = Some(next.cx.trace.clone());
@@ -949,6 +959,7 @@ impl<M: Mode> GraphicsQueue<M> {
         let recorded = recording.run(
             &encoder.commands,
             lanes.as_ref(),
+            &self.disjoint,
             &work,
             placement,
             frame,

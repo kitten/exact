@@ -540,3 +540,74 @@ impl Frame {
             })
     }
 }
+
+/// Match an entire nominated sequence, starting just after its first header.
+/// Each pass must contain one dispatch with the same declared views. The
+/// caller guarantees distinct output texels and no other dependencies.
+pub fn disjoint_compute_len(
+    tags: &[u32],
+    first: &ComputePassDesc,
+    tail: &[Command],
+) -> Option<usize> {
+    use Command::*;
+    if tags.len() < 2 || first.pass != tags[0] || first.writes.is_empty() {
+        return None;
+    }
+    let mut rest = tail;
+    for (i, &tag) in tags.iter().enumerate() {
+        if i != 0 {
+            let [BeginComputePass(desc), body @ ..] = rest else {
+                return None;
+            };
+            if desc.pass != tag || desc.reads != first.reads || desc.writes != first.writes {
+                return None;
+            }
+            rest = body;
+        }
+        while let [
+            SetComputePipeline(_) | SetComputeBindGroup(..) | SetComputeBindGroupOffsets(..),
+            body @ ..,
+        ] = rest
+        {
+            rest = body;
+        }
+        let [
+            DispatchWorkgroups(..) | DispatchWorkgroupsIndirect(..),
+            EndComputePass,
+            after @ ..,
+        ] = rest
+        else {
+            return None;
+        };
+        rest = after;
+    }
+    Some(tail.len() - rest.len())
+}
+
+#[test]
+fn disjoint_group_requires_all_passes_and_matching_views() {
+    use Command::*;
+    let pass = |pass| ComputePassDesc {
+        pass,
+        reads: vec![],
+        writes: vec![Handle::new(1, 1)],
+    };
+    let mut tail = [
+        DispatchWorkgroups(1, 1, 1),
+        EndComputePass,
+        BeginComputePass(pass(2)),
+        DispatchWorkgroupsIndirect(Handle::new(3, 1), 0),
+        EndComputePass,
+    ];
+    let len = |tags: &[u32], body: &[Command]| disjoint_compute_len(tags, &pass(1), body);
+    assert_eq!(len(&[1, 2], &tail), Some(5));
+    assert_eq!(len(&[], &tail), None);
+    assert_eq!(len(&[2, 1], &tail), None);
+    assert_eq!(len(&[1, 2], &tail[..4]), None);
+    if let BeginComputePass(p) = &mut tail[2] {
+        p.writes.clear();
+    }
+    assert_eq!(len(&[1, 2], &tail), None);
+    tail[2] = DispatchWorkgroups(1, 1, 1);
+    assert_eq!(len(&[1, 2], &tail), None);
+}

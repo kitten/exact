@@ -148,11 +148,17 @@ pub(super) fn compute(
     commands: &[Command],
     r: &Resources,
     sample: Option<(&ProtocolObject<dyn MTLCounterSampleBuffer>, usize, usize)>,
+    concurrent: bool,
     count: &mut MetalCounters,
 ) -> Result<(), String> {
-    let raw_enc = if let Some((buf, start, end)) = sample {
+    let raw_enc = if concurrent || sample.is_some() {
         let desc = MTLComputePassDescriptor::computePassDescriptor();
-        ffi::attach_compute_timestamps(&desc, buf, start, end);
+        if concurrent {
+            desc.setDispatchType(MTLDispatchType::Concurrent);
+        }
+        if let Some((buf, start, end)) = sample {
+            ffi::attach_compute_timestamps(&desc, buf, start, end);
+        }
         scope.cmd.computeCommandEncoderWithDescriptor(&desc)
     } else {
         scope.cmd.computeCommandEncoder()
@@ -161,14 +167,16 @@ pub(super) fn compute(
     let enc = scope.open(raw_enc);
     count.encoders_opened(1);
 
-    // A serial compute encoder orders dependent dispatches. Reset logical
-    // bindings at each pass even though the native encoder remains open.
+    // Reset logical bindings at each pass even when sharing the encoder.
     for body in commands.split(|c| matches!(c, Command::EndComputePass)) {
         let body = match body {
             [Command::BeginComputePass(_), rest @ ..] => rest,
             _ => body,
         };
         encode_pass(&enc, body, r, count);
+    }
+    if concurrent {
+        enc.memoryBarrierWithScope(MTLBarrierScope::Textures);
     }
     enc.end();
     Ok(())

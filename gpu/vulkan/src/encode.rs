@@ -43,6 +43,7 @@ impl<'a> Recording<'a> {
         &mut self,
         encoder: &ffi::Encoder,
         lanes: Option<&ffi::Lanes>,
+        disjoint: &[u32],
         work: &Work,
         placement: Option<&PlacementPlan>,
         frame: &Frame,
@@ -76,6 +77,8 @@ impl<'a> Recording<'a> {
             self.clear_atlas_tiles(encoder, r, belt, clear, count)
                 .map_err(|e| (0, e))?;
         }
+        let mut group_end = 0;
+        let mut outputs = std::collections::BTreeSet::new();
         let mut i = 0;
         while let Some(c) = frame.commands.get(i) {
             let encoder = lanes.map_or(encoder, |l| l.graphics(i, encoder));
@@ -370,8 +373,25 @@ impl<'a> Recording<'a> {
                     let slot = timestamps
                         .as_deref_mut()
                         .and_then(|ts| ts.begin_pass(encoder, desc.pass));
-                    let n = compute::pass(encoder, prepare, &mut self.access, r, desc, rest, count)
-                        .map_err(fail)?;
+                    if i >= group_end
+                        && let Some(n) = disjoint_compute_len(disjoint, desc, rest)
+                        && !lanes.is_some_and(|l| (i..=i + n).any(|j| l.dispatch(j).is_some()))
+                    {
+                        outputs.clear();
+                        group_end = i + 1 + n;
+                    }
+                    let group = (i < group_end).then_some(&mut outputs);
+                    let n = compute::pass(
+                        encoder,
+                        prepare,
+                        &mut self.access,
+                        r,
+                        desc,
+                        rest,
+                        group,
+                        count,
+                    )
+                    .map_err(fail)?;
                     if let Some(ts) = timestamps.as_deref() {
                         ts.end_pass(encoder, slot);
                     }

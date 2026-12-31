@@ -12,6 +12,7 @@ pub(super) fn storage_scope(format: Format) -> Scope {
 }
 
 /// Encodes the compute pass whose commands begin `rest`, and returns how many precede `EndComputePass`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn pass(
     encoder: &ffi::Encoder,
     prepare: &ffi::Encoder,
@@ -19,6 +20,7 @@ pub(super) fn pass(
     r: &Resources<'_>,
     desc: &ComputePassDesc,
     rest: &[Command],
+    mut group: Option<&mut std::collections::BTreeSet<(u32, u32)>>,
     count: &mut Counters,
 ) -> Result<usize, ffi::Error> {
     lap!(encoder.cx, Record);
@@ -82,6 +84,13 @@ pub(super) fn pass(
                         }
                         let prior = writes.insert((img.texture, img.base_mip), i);
                         if prior == Some(i) {
+                            continue;
+                        }
+                        // Keep the first write pending. The next consumer's
+                        // normal barrier covers all earlier compute writes.
+                        if let Some(outputs) = group.as_mut()
+                            && !outputs.insert((img.texture, img.base_mip))
+                        {
                             continue;
                         }
                         let image = r.texture(img.texture);
