@@ -214,7 +214,7 @@ pub struct MetalDevice {
     /// The submission being encoded, which a presented handler records.
     submitting: SubmissionId,
     measure_elapsed: bool,
-    separate_intervals: bool,
+    measured_end: Option<f64>,
     measurements: VecDeque<MetalSubmission>,
     feedback: feedback::Feedback,
     serial: u64,
@@ -346,7 +346,7 @@ impl MetalDevice {
                 scaler: None,
                 submitting: SubmissionId(0),
                 measure_elapsed: false,
-                separate_intervals: false,
+                measured_end: None,
                 measurements: VecDeque::new(),
                 feedback: Default::default(),
                 serial: 0,
@@ -719,7 +719,6 @@ impl MetalDevice {
             next.restore_mesh_programs(self)?;
             next.completion = self.completion;
             next.measure_elapsed = self.measure_elapsed;
-            next.separate_intervals = self.separate_intervals;
             for (v, libraries) in self.shaders.values() {
                 next.install(vec![v.clone()], libraries.constants.clone())?;
             }
@@ -1003,41 +1002,6 @@ impl MetalDevice {
         }
         Ok(scan)
     }
-    fn wait_for_serial(&mut self, index: usize, inspection: &mut Option<SubmissionId>) {
-        let oldest = &self.flight[index];
-        *inspection = Some(oldest.submission);
-        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let spin_until = std::time::Instant::now() + std::time::Duration::from_micros(100);
-        // A short fence probe avoids the scheduler hop on a nearly finished frame.
-        let mut observed = false;
-        for _ in 0..4096 {
-            if self.event.signaledValue() >= oldest.serial {
-                observed = true;
-                break;
-            }
-            if std::time::Instant::now() >= spin_until {
-                break;
-            }
-            std::hint::spin_loop();
-        }
-        while !observed
-            && !self
-                .event
-                .waitUntilSignaledValue_timeoutMS(oldest.serial, 20)
-        {
-            if oldest.failed().is_some() {
-                break;
-            }
-            if std::time::Instant::now() >= limit {
-                self.fault(
-                    oldest.submission,
-                    "Metal completion timed out; fix: recover the device".into(),
-                );
-                self.lose_device();
-                break;
-            }
-        }
-    }
     fn run(
         &mut self,
         id: SubmissionId,
@@ -1069,7 +1033,39 @@ impl MetalDevice {
                 reason,
             };
             if self.flight.len() >= IN_FLIGHT_LIMIT {
-                self.wait_for_serial(0, inspection);
+                let oldest = &self.flight[0];
+                *inspection = Some(oldest.submission);
+                let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                let spin_until = std::time::Instant::now() + std::time::Duration::from_micros(100);
+                // A short fence probe avoids the scheduler hop on a nearly finished frame.
+                let mut observed = false;
+                for _ in 0..4096 {
+                    if self.event.signaledValue() >= oldest.serial {
+                        observed = true;
+                        break;
+                    }
+                    if std::time::Instant::now() >= spin_until {
+                        break;
+                    }
+                    std::hint::spin_loop();
+                }
+                while !observed
+                    && !self
+                        .event
+                        .waitUntilSignaledValue_timeoutMS(oldest.serial, 20)
+                {
+                    if oldest.failed().is_some() {
+                        break;
+                    }
+                    if std::time::Instant::now() >= limit {
+                        self.fault(
+                            oldest.submission,
+                            "Metal completion timed out; fix: recover the device".into(),
+                        );
+                        self.lose_device();
+                        break;
+                    }
+                }
             }
             // The completion event can precede the final command-buffer
             // timestamps. Do not refuse a fourth measured frame in that gap.
@@ -1122,17 +1118,6 @@ impl MetalDevice {
                 .map_err(fail)?;
             cmd.encodeSignalEvent_value(ProtocolObject::from_ref(&*self.event), serial);
             self.count.events_signaled(1);
-            // GPUStartTime can include time behind work from the previous
-            // submission even on the primary queue. Encode ahead, then wait
-            // only for the preceding GPU signal. Reading counters and retiring
-            // resources can overlap execution of the new frame.
-            if self.measure_elapsed && self.separate_intervals && !self.flight.is_empty() {
-                self.wait_for_serial(self.flight.len() - 1, inspection);
-                if self.lost {
-                    return Err(fail("device lost; fix: recover and rebuild".into()));
-                }
-                *inspection = None;
-            }
             // No auxiliary submission can escape a failed frame encode.
             if let Some(auxiliary) = &transfers.auxiliary {
                 auxiliary.commit();
