@@ -43,20 +43,50 @@ struct Segment {
 
 pub(crate) struct Lanes {
     segments: Vec<Segment>,
-    _pools: [Owned<vk::CommandPool>; 2],
+    pools: [Owned<vk::CommandPool>; 2],
     timeline: Owned<vk::Semaphore>,
+    base: u64,
     queue: vk::Queue,
 }
 
 impl Lanes {
-    pub(crate) fn record(cx: &Rc<Context>, forks: Vec<Fork>) -> Result<Option<Self>> {
+    pub(crate) fn record(
+        cx: &Rc<Context>,
+        forks: Vec<Fork>,
+        retired: Option<Self>,
+    ) -> Result<Option<Self>> {
         if forks.is_empty() {
             return Ok(None);
         }
         let (queue, families) = cx.compute.expect("planned compute family");
-        // SAFETY: Both families were opened on this device. Each fresh pool
-        // owns its primary buffers and stays with the submitted flight.
+        // SAFETY: Each pair of pools belongs to one flight on this device.
+        // The final graphics signal covers every compute join. Only after
+        // observing it can the queue return these buffers for a pool reset.
         unsafe {
+            let begin = |cmd| {
+                cx.raw.begin_command_buffer(
+                    cmd,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )
+            };
+            if let Some(mut lanes) = retired
+                && lanes.segments.len() == forks.len()
+                && let Some(base) = crate::queue_policy::next_base(lanes.base, lanes.count())
+            {
+                for pool in &lanes.pools {
+                    cx.raw
+                        .reset_command_pool(pool.raw, vk::CommandPoolResetFlags::empty())?;
+                }
+                for (segment, fork) in lanes.segments.iter_mut().zip(forks) {
+                    segment.fork = fork;
+                    begin(segment.dispatch.cmd)?;
+                    begin(segment.independent.cmd)?;
+                    begin(segment.joined.cmd)?;
+                }
+                lanes.base = base;
+                return Ok(Some(lanes));
+            }
             let pool = |family| {
                 let info = vk::CommandPoolCreateInfo::default()
                     .queue_family_index(family)
@@ -84,12 +114,8 @@ impl Lanes {
             };
             let graphics = commands(pools[0].raw, 2 * forks.len() as u32)?;
             let side = commands(pools[1].raw, forks.len() as u32)?;
-            let begin = |cmd| -> Result<Encoder> {
-                cx.raw.begin_command_buffer(
-                    cmd,
-                    &vk::CommandBufferBeginInfo::default()
-                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                )?;
+            let encoder = |cmd| -> Result<Encoder> {
+                begin(cmd)?;
                 Ok(Encoder {
                     cmd,
                     cx: cx.clone(),
@@ -99,14 +125,15 @@ impl Lanes {
             for (i, fork) in forks.into_iter().enumerate() {
                 segments.push(Segment {
                     fork,
-                    dispatch: begin(side[i])?,
-                    independent: begin(graphics[2 * i])?,
-                    joined: begin(graphics[2 * i + 1])?,
+                    dispatch: encoder(side[i])?,
+                    independent: encoder(graphics[2 * i])?,
+                    joined: encoder(graphics[2 * i + 1])?,
                 });
             }
             Ok(Some(Self {
                 segments,
-                _pools: pools,
+                pools,
+                base: 0,
                 timeline,
                 queue,
             }))
@@ -154,7 +181,7 @@ impl Lanes {
         let stages = [vk::PipelineStageFlags::ALL_COMMANDS];
         let mut prefix = first.cmd;
         for (i, s) in self.segments.iter().enumerate() {
-            let prior = [2 * i as u64];
+            let prior = [self.base + 2 * i as u64];
             let ready = [prior[0] + 1];
             let done = [prior[0] + 2];
             let mut before =
@@ -195,7 +222,7 @@ impl Lanes {
             serial,
             batch,
             None,
-            Some((self.timeline.raw, self.count() * 2)),
+            Some((self.timeline.raw, self.base + self.count() * 2)),
         )
         .map_err(|err| match err {
             SubmitError::Queue(e) | SubmitError::Before(e) | SubmitError::Partial(e) => {

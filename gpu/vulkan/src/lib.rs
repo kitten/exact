@@ -146,7 +146,7 @@ struct Flight<M: Mode> {
     serial: u64,
     id: SubmissionId,
     _encoder: ffi::OwnedEncoder<M>,
-    _lanes: Option<ffi::Lanes>,
+    lanes: Option<ffi::Lanes>,
     _unaccepted_passes: Option<legacy::Cache>,
     _present_held: Vec<ffi::PresentTransient>,
     transfers: Transfers,
@@ -164,6 +164,7 @@ pub type PacedVulkanDevice = GraphicsQueue<presentation_mode::Paced>;
 pub struct GraphicsQueue<M: Mode> {
     cx: Rc<ffi::Context>,
     command_pools: M::PoolCache,
+    retired_lanes: Option<ffi::Lanes>,
     async_passes: std::collections::BTreeSet<u32>,
     disjoint: Vec<u32>,
     replay_state: ReplayState,
@@ -257,6 +258,9 @@ impl<M: Mode> GraphicsQueue<M> {
     /// graph still executes in order on the graphics queue.
     pub fn set_async_compute_passes(&mut self, passes: &[u32]) {
         self.async_passes = passes.iter().copied().collect();
+        if passes.is_empty() {
+            self.retired_lanes = None;
+        }
     }
 
     fn open_for(
@@ -293,6 +297,7 @@ impl<M: Mode> GraphicsQueue<M> {
         };
         Ok(Self {
             command_pools: Default::default(),
+            retired_lanes: None,
             cx,
             formats,
             replay_state: ReplayState::default(),
@@ -769,7 +774,7 @@ impl<M: Mode> GraphicsQueue<M> {
 
     fn reap(&mut self) -> Result<(), vk::Result> {
         let status = loop {
-            let Some(next) = self.flight.front() else {
+            let Some(next) = self.flight.front_mut() else {
                 break Ok(());
             };
             match self.cx.completed(next.serial) {
@@ -780,6 +785,14 @@ impl<M: Mode> GraphicsQueue<M> {
             #[cfg(test)]
             if self.cx.trace.borrow().hold_completion() {
                 break Ok(());
+            }
+            // Retain at most one completed pair. Partial submissions have
+            // no guaranteed final join and stay owned until teardown.
+            if !self.async_passes.is_empty()
+                && next._unaccepted_passes.is_none()
+                && self.retired_lanes.is_none()
+            {
+                self.retired_lanes = next.lanes.take();
             }
             self.complete_front();
         };
@@ -949,7 +962,7 @@ impl<M: Mode> GraphicsQueue<M> {
             && batch.pictures.is_empty()
         {
             let forks = overlap::plan(frame, &resources, &self.async_passes);
-            match ffi::Lanes::record(&self.cx, forks) {
+            match ffi::Lanes::record(&self.cx, forks, self.retired_lanes.take()) {
                 Ok(lanes) => lanes,
                 Err(e) => return Err((self.stopped(0, e.into()), false)),
             }
@@ -1034,7 +1047,7 @@ impl<M: Mode> GraphicsQueue<M> {
                     serial,
                     id,
                     _encoder: encoder,
-                    _lanes: lanes,
+                    lanes,
                     _unaccepted_passes: Some(std::mem::take(pass_delta)),
                     _present_held: present_held,
                     transfers,
@@ -1062,7 +1075,7 @@ impl<M: Mode> GraphicsQueue<M> {
             serial,
             id,
             _encoder: encoder,
-            _lanes: lanes,
+            lanes,
             _unaccepted_passes: None,
             _present_held: present_held,
             transfers,
