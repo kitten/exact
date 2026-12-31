@@ -517,15 +517,15 @@ impl Transfers {
                         .expect("validated compute pass");
                     let commands = &commands[..end];
                     let timed = self.timestamps.is_some();
-                    let sample = self
-                        .timestamps
-                        .as_mut()
-                        .and_then(|sub| sub.attach_pass(pass.pass));
                     // Keep a group inside the current queue-join interval. All
                     // members use the views defined above. Time them as one unit.
                     let join = pending.iter().map(|(at, _)| *at).max().unwrap_or(0);
                     let window = &iter.as_slice()[..iter.len() - join];
                     if let Some(n) = disjoint_compute_len(&device.disjoint, pass, window) {
+                        let sample = self
+                            .timestamps
+                            .as_mut()
+                            .and_then(|sub| sub.attach_group(pass.pass, &device.disjoint[1..]));
                         compute::compute(
                             scope,
                             &window[..n - 1],
@@ -537,6 +537,10 @@ impl Transfers {
                         iter.nth(n - 1);
                         continue;
                     }
+                    let sample = self
+                        .timestamps
+                        .as_mut()
+                        .and_then(|sub| sub.attach_pass(pass.pass));
                     let following = &iter.as_slice()[end + 1..];
                     let auxiliary = device.auxiliary_queue.as_ref().and_then(|queue| {
                         let select = device.async_compute.as_ref()?;

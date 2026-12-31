@@ -5,7 +5,8 @@ pub(super) const MAX_TIMESTAMP_PASSES: usize = 2048;
 
 pub(super) struct Submission {
     buffer: Obj<dyn MTLCounterSampleBuffer>,
-    passes: Vec<u32>,
+    passes: Vec<(u32, usize)>,
+    followers: Vec<u32>,
     overflow: Vec<u32>,
 }
 
@@ -14,12 +15,22 @@ impl Submission {
         &mut self,
         pass: u32,
     ) -> Option<(&ProtocolObject<dyn MTLCounterSampleBuffer>, usize, usize)> {
+        self.attach_group(pass, &[])
+    }
+
+    pub(super) fn attach_group(
+        &mut self,
+        pass: u32,
+        followers: &[u32],
+    ) -> Option<(&ProtocolObject<dyn MTLCounterSampleBuffer>, usize, usize)> {
         let slot = self.passes.len();
         if slot >= MAX_TIMESTAMP_PASSES || (slot + 1) * 2 > self.buffer.sampleCount() {
             self.overflow.push(pass);
+            self.overflow.extend_from_slice(followers);
             return None;
         }
-        self.passes.push(pass);
+        self.passes.push((pass, followers.len()));
+        self.followers.extend_from_slice(followers);
         Some((&*self.buffer, slot * 2, slot * 2 + 1))
     }
 }
@@ -64,6 +75,7 @@ impl Timestamps {
         Ok(Submission {
             buffer,
             passes: Vec::with_capacity(needed / 2),
+            followers: Vec::new(),
             overflow: Vec::new(),
         })
     }
@@ -76,25 +88,43 @@ impl Timestamps {
     ) {
         let now = ffi::sample_timestamps(raw);
         ffi::with_resolved_timestamps(&sub.buffer, sub.passes.len() * 2, |bytes| {
-            for (slot, &pass) in sub.passes.iter().enumerate() {
+            let mut followers = sub.followers.as_slice();
+            for (slot, &(pass, count)) in sub.passes.iter().enumerate() {
                 let nanos = bytes.and_then(|raw| {
                     let at = slot * 16;
                     let start = u64::from_ne_bytes(raw[at..at + 8].try_into().expect("8 bytes"));
                     let end = u64::from_ne_bytes(raw[at + 8..at + 16].try_into().expect("8 bytes"));
                     convert_ticks(start, end, self.base, now)
                 });
-                emit(pass, nanos);
+                let (group, rest) = followers.split_at(count);
+                emit_interval(pass, group, nanos, &mut emit);
+                followers = rest;
             }
         });
         for pass in std::mem::take(&mut sub.overflow) {
             emit(pass, None);
         }
         sub.passes.clear();
+        sub.followers.clear();
         self.free.push(sub);
     }
 
     pub(super) fn clear(&mut self) {
         self.free.clear();
+    }
+}
+
+// A concurrent encoder measures one interval. Charge it to the first
+// tag and retire every other tag with zero additional time.
+fn emit_interval(
+    pass: u32,
+    followers: &[u32],
+    nanos: Option<u64>,
+    emit: &mut impl FnMut(u32, Option<u64>),
+) {
+    emit(pass, nanos);
+    for &tag in followers {
+        emit(tag, nanos.map(|_| 0));
     }
 }
 
