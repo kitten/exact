@@ -496,22 +496,22 @@ impl<M: Mode> GraphicsQueue<M> {
                     })
                 })
                 .collect::<Result<_, _>>()?;
+            let mut mesh_modules = BTreeMap::new();
+            if !self.cx.mesh.is_empty() {
+                for entry in &artifact.reflection.entries {
+                    if entry.stage == Stages::Vertex
+                        && let Some(program) = self.cx.mesh.draw(key, &entry.name)
+                    {
+                        let modules = self.cx.mesh_modules(program)?;
+                        mesh_modules.insert(program.vertex.as_bytes(), (program, modules));
+                    }
+                }
+            }
             staged.insert(
                 key,
                 Rc::new(Shader {
                     constants: constants.clone(),
-                    mesh_modules: if let Some(program) =
-                        self.cx.mesh_selection().and_then(|s| s.draw(key))
-                        && artifact
-                            .reflection
-                            .entries
-                            .iter()
-                            .any(|e| e.stage == Stages::Vertex && e.name == program.vertex)
-                    {
-                        Some((program.vertex, self.cx.mesh_modules()?))
-                    } else {
-                        None
-                    },
+                    mesh_modules,
                     artifact,
                     modules,
                     compute_checks,

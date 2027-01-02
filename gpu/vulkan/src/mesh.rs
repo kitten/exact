@@ -9,18 +9,134 @@ pub(crate) struct MeshSelection {
     pub keys: Option<(ShaderKey, ShaderKey)>,
 }
 
-impl MeshSelection {
-    pub fn draw(self, key: ShaderKey) -> Option<&'static MeshProgram> {
-        self.keys
-            .is_none_or(|(draw, _)| key == draw)
-            .then_some(self.program)
+#[derive(Default)]
+pub(crate) struct MeshPrograms(Vec<MeshSelection>);
+
+impl MeshPrograms {
+    pub fn register(&mut self, selection: MeshSelection) -> Result<(), &'static str> {
+        let program = selection.program;
+        for other in &self.0 {
+            let keys = selection.keys.zip(other.keys);
+            if keys.is_none_or(|(a, b)| a.0 == b.0) && program.vertex == other.program.vertex {
+                return Err("ambiguous mesh vertex entry");
+            }
+            if keys.is_none_or(|(a, b)| a.1 == b.1)
+                && let (Some((from, to)), Some((source, target))) =
+                    (program.compute, other.program.compute)
+                && from == source
+                && to != target
+            {
+                return Err("conflicting mesh producer replacements");
+            }
+            // Set layouts exist before a pipeline selects a shader or group number.
+            if let (Some(a), Some(b)) = (program.storage, other.program.storage)
+                && same_bindings(a.bindings, b.bindings)
+                && (!same_bindings(a.direct, b.direct) || a.array != b.array)
+            {
+                return Err("conflicting mesh storage layouts");
+            }
+        }
+        self.0.push(selection);
+        Ok(())
     }
 
-    pub fn producer(self, key: ShaderKey, name: &[u8]) -> Option<&'static [u8]> {
-        let (from, to) = self.program.compute?;
-        (self.keys.is_none_or(|(_, compute)| key == compute) && name == from.as_bytes())
-            .then_some(to.as_bytes())
+    pub fn supported(&self, accepts: impl Fn(&MeshProgram) -> bool) -> Self {
+        Self(
+            self.0
+                .iter()
+                .copied()
+                .filter(|s| accepts(s.program))
+                .collect(),
+        )
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn needs_task(&self) -> bool {
+        self.0.iter().any(|s| s.program.task.is_some())
+    }
+
+    pub fn needs_indexing(&self) -> bool {
+        self.0
+            .iter()
+            .any(|s| s.program.storage.is_some_and(|a| a.array.is_some()))
+    }
+
+    pub fn draw(&self, key: ShaderKey, vertex: &str) -> Option<&'static MeshProgram> {
+        self.0
+            .iter()
+            .find(|s| s.keys.is_none_or(|(draw, _)| key == draw) && s.program.vertex == vertex)
+            .map(|s| s.program)
+    }
+
+    pub fn producer(&self, key: ShaderKey, name: &[u8]) -> Option<&'static [u8]> {
+        self.0.iter().find_map(|s| {
+            let (from, to) = s.program.compute?;
+            (s.keys.is_none_or(|(_, compute)| key == compute) && name == from.as_bytes())
+                .then_some(to.as_bytes())
+        })
+    }
+
+    pub fn check_layout(
+        &self,
+        sets: &[&[BindingLayout]],
+        limits: &vk::PhysicalDeviceLimits,
+    ) -> Result<(), &'static str> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let mut extra = 0;
+        let mut visible = 0;
+        for (i, entries) in sets.iter().enumerate() {
+            let Some((storage, _)) = self.storage(entries) else {
+                continue;
+            };
+            if sets[..i].iter().any(|s| storage.matches(s)) {
+                return Err("ambiguous Vulkan mesh storage layout");
+            }
+            let windows = storage.array.map_or(0, |a| a.windows.len());
+            extra += windows;
+            visible += storage.direct.len() + windows;
+        }
+        let buffers = sets
+            .iter()
+            .flat_map(|s| s.iter())
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    BindingKind::StorageRead | BindingKind::StorageReadWrite
+                )
+            })
+            .count();
+        if buffers + extra > limits.max_descriptor_set_storage_buffers as usize
+            || visible
+                > limits
+                    .max_per_stage_descriptor_storage_buffers
+                    .min(limits.max_per_stage_resources) as usize
+        {
+            return Err("Vulkan mesh storage descriptor limit exceeded");
+        }
+        Ok(())
+    }
+
+    /// A shared layout needs task visibility if any of its users has a task stage.
+    pub fn storage(&self, entries: &[BindingLayout]) -> Option<(MeshStorage, bool)> {
+        self.0
+            .iter()
+            .filter_map(|s| {
+                let storage = s.program.storage?;
+                storage
+                    .matches(entries)
+                    .then_some((storage, s.program.task.is_some()))
+            })
+            .max_by_key(|&(_, task)| task)
+    }
+}
+
+fn same_bindings(a: &[u32], b: &[u32]) -> bool {
+    a.len() == b.len() && a.iter().all(|id| b.contains(id))
 }
 
 /// One SPIR-V module with a `main` entry, its local size and maximum grid.
@@ -34,7 +150,7 @@ pub struct MeshStage {
 
 /// A descriptor aliases a range of a portable read-only binding.
 /// A missing length selects the remainder of the bound slice.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct MeshWindow {
     pub binding: u32,
     pub offset: u64,
@@ -65,7 +181,7 @@ impl MeshWindow {
 }
 
 /// The optional descriptor array supports non-uniform storage-buffer indexing.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct MeshArray {
     pub binding: u32,
     pub windows: &'static [MeshWindow],

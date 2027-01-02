@@ -402,6 +402,7 @@ fn sparse_bridge_reuses_a_binary_without_waiting_on_the_host() {
             serial,
             &present::Presentation::default(),
             Some(prior.raw),
+            None,
         )
         .unwrap();
         d.cx.sparse_bind_pending.set(false);

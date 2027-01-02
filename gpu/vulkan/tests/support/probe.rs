@@ -546,7 +546,7 @@ fn probe_pipelines_on_this_executor() {
                 key,
                 Rc::new(Shader {
                     constants: None,
-                    mesh_modules: None,
+                    mesh_modules: Default::default(),
                     artifact,
                     modules,
                     compute_checks,

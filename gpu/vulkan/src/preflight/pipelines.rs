@@ -1,6 +1,6 @@
 //! Texture, render pipeline, compute pipeline, and compute dispatch preflight checks.
 use super::limits::{check_compute_workgroup_size, check_transient_texture, vertex_alignment};
-use super::{ComputeChecks, Minimums, Preflight, minimums};
+use super::{ComputeChecks, Preflight, RenderChecks, minimums};
 use crate::{convert as cv, *};
 use ash::vk;
 
@@ -136,7 +136,7 @@ impl Preflight<'_> {
         &self,
         desc: &PipelineDesc,
         view: &ValidationView<'_, '_>,
-    ) -> Result<Minimums, String> {
+    ) -> Result<RenderChecks, String> {
         let limits = self.cx.properties.limits;
         self.pipeline_formats(desc)?;
         let shader = self
@@ -205,7 +205,22 @@ impl Preflight<'_> {
                 }
             }
         }
-        Ok(minimums(&entries))
+        let mesh = shader
+            .mesh_modules
+            .get(entries[0].name.as_bytes())
+            .map(|&(program, _)| program);
+        if let Some(storage) = mesh.and_then(|p| p.storage) {
+            let group = groups
+                .get(storage.group as usize)
+                .ok_or("missing mesh storage group")?;
+            if !storage.matches(view.bindings(group)?) {
+                return Err("Vulkan mesh storage layout mismatch".into());
+            }
+        }
+        Ok(RenderChecks {
+            minimums: minimums(&entries),
+            mesh,
+        })
     }
 
     pub(super) fn compute_pipeline(
@@ -232,10 +247,8 @@ impl Preflight<'_> {
         check_compute_workgroup_size(local_size, limits)?;
         // Validate the same module that staging will submit, including its
         // reflected buffer sizes. The portable dispatch still defines the grid.
-        let position = if let Some(replacement) = self
-            .cx
-            .mesh_selection()
-            .and_then(|s| s.producer(shader.artifact.reflection.key, name))
+        let position = if let Some(replacement) =
+            self.cx.mesh.producer(shader.artifact.reflection.key, name)
         {
             let i = reflected
                 .iter()

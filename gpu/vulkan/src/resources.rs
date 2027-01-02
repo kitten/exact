@@ -1,6 +1,7 @@
 use crate::{
     convert as cv, ffi,
     hazards::{Access, Scope, Stage, shader_stages},
+    preflight::RenderChecks,
     *,
 };
 use ash::vk;
@@ -125,7 +126,7 @@ impl Specialization {
 pub(crate) type MeshModule = (vk::ShaderStageFlags, ffi::Owned<vk::ShaderModule>);
 pub(super) struct Shader {
     pub constants: Option<Arc<Specialization>>,
-    pub mesh_modules: Option<(&'static str, Vec<MeshModule>)>,
+    pub mesh_modules: BTreeMap<&'static [u8], (&'static MeshProgram, Vec<MeshModule>)>,
     pub artifact: BakedVulkanShader,
     /// The module of each reflected entry, in the reflection's order.
     pub modules: Vec<ffi::Owned<vk::ShaderModule>>,
@@ -398,7 +399,7 @@ impl Sampler {
 pub(super) struct GroupLayout {
     raw: ffi::Owned<vk::DescriptorSetLayout>,
     entries: BTreeMap<u32, BindingLayout>,
-    storage: Option<MeshStorage>,
+    storage: Option<(MeshStorage, bool)>,
     pub dynamic: Box<[u32]>,
 }
 
@@ -428,13 +429,10 @@ impl GroupLayout {
         #[cfg(test)]
         crate::model::matched()
             .log(|| format!("set layout: flags none, nothing chained, {slots:?}"));
-        let storage = cx
-            .mesh_program()
-            .and_then(|p| p.storage)
-            .filter(|s| s.matches(entries));
-        if let Some(s) = storage {
+        let storage = cx.mesh.storage(entries);
+        if let Some((s, task)) = storage {
             let mut flags = vk::ShaderStageFlags::MESH_EXT;
-            if cx.mesh_program().is_some_and(|p| p.task.is_some()) {
+            if task {
                 flags |= vk::ShaderStageFlags::TASK_EXT;
             }
             for slot in &mut slots {
@@ -505,9 +503,9 @@ impl Group {
             let binding = &layout.entries[&entry.binding];
             let kind = binding.kind;
             let mut stages = shader_stages(binding.visibility);
-            if layout.storage.is_some_and(|s| s.reads(entry.binding)) {
+            if let Some((_, task)) = layout.storage.filter(|(s, _)| s.reads(entry.binding)) {
                 stages |= Stage::MESH_SHADER_EXT;
-                if cx.mesh_program().is_some_and(|p| p.task.is_some()) {
+                if task {
                     stages |= Stage::TASK_SHADER_EXT;
                 }
             }
@@ -611,7 +609,7 @@ impl Group {
             };
             slots.push((entry.binding, descriptor_type, descriptor));
         }
-        if let Some(array) = layout.storage.and_then(|s| s.array) {
+        if let Some(array) = layout.storage.and_then(|(s, _)| s.array) {
             let mut infos = Vec::with_capacity(array.windows.len());
             for window in array.windows {
                 let (index, offset, length) = window.resolve(entries).map_err(str::to_owned)?;
@@ -673,10 +671,9 @@ impl PipelineLayout {
 }
 
 pub(super) struct Pipeline {
-    pub mesh: bool,
+    pub checks: RenderChecks,
     pub raw: ffi::Owned<vk::Pipeline>,
     pub layout: Rc<PipelineLayout>,
-    pub minimums: BTreeMap<(u32, u32), u64>,
     /// Whether a target's blend reads the pass's blend constant.
     pub constant: bool,
 }
@@ -724,21 +721,20 @@ struct Prepared {
 
 /// A prepared pipeline that waits for the pipelines beside it.
 struct Pending {
+    job: Prepared,
+    waiting: Waiting,
+}
+
+struct Waiting {
     command: u32,
     id: u32,
-    job: Prepared,
+    checks: RenderChecks,
     layout: Rc<PipelineLayout>,
-    minimums: BTreeMap<(u32, u32), u64>,
     /// Whether a target's blend reads the pass's blend constant.
     constant: bool,
 }
 
 impl Prepared {
-    fn mesh(&self) -> bool {
-        self.stages
-            .iter()
-            .any(|(s, _, _)| *s == vk::ShaderStageFlags::MESH_EXT)
-    }
     /// The record, and the least binding sizes its entries reflect.
     fn new(
         frame: &Frame,
@@ -747,7 +743,7 @@ impl Prepared {
         layout: vk::PipelineLayout,
         pass: Option<vk::RenderPass>,
         feedback: bool,
-    ) -> Result<(Self, crate::preflight::Minimums), ffi::Error> {
+    ) -> Result<(Self, RenderChecks), ffi::Error> {
         let mut entries = Vec::new();
         let mut stages = Vec::new();
         for (stage, range) in [
@@ -768,9 +764,8 @@ impl Prepared {
                 CString::new(name).expect("preflight refused a null byte"),
             ));
         }
-        if let Some((vertex, modules)) = &shader.mesh_modules
-            && arena(frame, desc.vertex_entry)? == vertex.as_bytes()
-        {
+        let mesh = shader.mesh_modules.get(entries[0].name.as_bytes());
+        if let Some((_, modules)) = mesh {
             stages = modules
                 .iter()
                 .map(|(stage, m)| (*stage, m.raw, CString::new("main").unwrap()))
@@ -797,7 +792,13 @@ impl Prepared {
             let depth = desc.depth.as_ref().map(|d| cv::format(d.format));
             crate::model::pipeline(&info, formats, depth)
         });
-        Ok((prepared, minimums))
+        Ok((
+            prepared,
+            RenderChecks {
+                minimums,
+                mesh: mesh.map(|&(program, _)| program),
+            },
+        ))
     }
 
     /// The pipeline, and what the driver reported of its creation.
@@ -1169,21 +1170,23 @@ impl<M: Mode> GraphicsQueue<M> {
                         .map_err(ffi::Error::from);
                     let prepared = pass.and_then(|pass| {
                         let shader = r.shader(d.shader.index);
-                        let (mut job, minimums) =
+                        let (mut job, checks) =
                             Prepared::new(frame, d, shader, layout.raw.raw, pass, feedback)?;
                         let entry = cx.rate_entry();
                         job.coarse =
                             crate::rate::pipeline(cv::samples(d.samples), &job.stages, entry);
-                        Ok((job, minimums))
+                        Ok((job, checks))
                     });
                     match prepared {
-                        Ok((job, minimums)) => pending.push(Pending {
-                            command: i as u32,
-                            id,
+                        Ok((job, checks)) => pending.push(Pending {
                             job,
-                            layout,
-                            minimums,
-                            constant: reads_constant(d),
+                            waiting: Waiting {
+                                command: i as u32,
+                                id,
+                                checks,
+                                layout,
+                                constant: reads_constant(d),
+                            },
                         }),
                         // The pipelines already asked for are finished before this one fails,
                         // and a device this one lost is lost behind an earlier failure too.
@@ -1226,8 +1229,8 @@ impl<M: Mode> GraphicsQueue<M> {
                     let shader = r.shader(d.shader.index);
                     let name = arena(frame, d.entry).map_err(|e| fail(e.into()))?;
                     let name = cx
-                        .mesh_selection()
-                        .and_then(|s| s.producer(shader.artifact.reflection.key, name))
+                        .mesh
+                        .producer(shader.artifact.reflection.key, name)
                         .unwrap_or(name);
                     let reflected = &shader.artifact.reflection.entries;
                     let idx = reflected
@@ -1368,14 +1371,7 @@ fn finish_pipelines<W: crate::presentation_mode::Warmth>(
             let mut tasks = Vec::with_capacity(jobs.len());
             for (at, (p, dealt)) in jobs.into_iter().zip(dealt).enumerate() {
                 let (job, compiler, said) = (p.job, compiler.clone(), said.clone());
-                waiting.push((
-                    p.command,
-                    p.id,
-                    p.layout,
-                    p.minimums,
-                    p.constant,
-                    job.mesh(),
-                ));
+                waiting.push(p.waiting);
                 tasks.push(Box::new(move || {
                     let made = job.compile(&compiler, dealt);
                     // A batch that no longer listens releases the pipeline here.
@@ -1392,33 +1388,10 @@ fn finish_pipelines<W: crate::presentation_mode::Warmth>(
             return stage_made(cx, counters, report, staged, waiting, made);
         }
     };
-    let waiting = jobs
-        .into_iter()
-        .map(|p| {
-            (
-                p.command,
-                p.id,
-                p.layout,
-                p.minimums,
-                p.constant,
-                p.job.mesh(),
-            )
-        })
-        .collect();
+    let waiting = jobs.into_iter().map(|p| p.waiting).collect();
     let made = made.into_iter().map(Some).collect();
     stage_made(cx, counters, report, staged, waiting, made)
 }
-
-/// A waiting pipeline without its job: its command, its handle's index, its layout, its
-/// least binding sizes and whether it reads the blend constant.
-type Waiting = (
-    u32,
-    u32,
-    Rc<PipelineLayout>,
-    BTreeMap<(u32, u32), u64>,
-    bool,
-    bool,
-);
 
 /// Stages what a batch made, in command order, or names its earliest failure.
 fn stage_made(
@@ -1431,16 +1404,15 @@ fn stage_made(
 ) -> Result<(), Unstaged> {
     let mut failure: Option<Unstaged> = None;
     let mut lost = false;
-    for ((command, id, layout, minimums, constant, mesh), made) in waiting.into_iter().zip(made) {
+    for (p, made) in waiting.into_iter().zip(made) {
         let (made, read) = made.unwrap_or_else(|| (Err(panicked()), Feedback::default()));
         match made {
             Ok(made) => {
                 let pipeline = Pipeline {
-                    mesh,
+                    checks: p.checks,
                     raw: cx.own_pipeline(made),
-                    layout,
-                    minimums,
-                    constant,
+                    layout: p.layout,
+                    constant: p.constant,
                 };
                 counters.pipelines(1);
                 counters.resources(1);
@@ -1448,13 +1420,13 @@ fn stage_made(
                 report.reported += u64::from(read.reported);
                 report.hits += u64::from(read.whole);
                 report.stage_hits += u64::from(read.stages);
-                let key = (Kind::RenderPipeline as u32, id);
+                let key = (Kind::RenderPipeline as u32, p.id);
                 staged.insert(key, Object::RenderPipeline(Rc::new(pipeline)));
             }
             Err(error) => {
                 lost |= error.lost();
                 failure.get_or_insert(Unstaged {
-                    command,
+                    command: p.command,
                     error,
                     lost: false,
                 });

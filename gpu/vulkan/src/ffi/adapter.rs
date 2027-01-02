@@ -493,17 +493,12 @@ impl Adapter {
         if self.visibility.supports_buffer_atomic64() && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(khr::shader_atomic_int64::NAME.as_ptr());
         }
-        let program = instance
-            .program
-            .filter(|_| mesh_pipeline::supported(instance, self));
-        let indexed = program
-            .and_then(|p| p.program.storage)
-            .and_then(|s| s.array)
-            .is_some();
+        let programs = mesh_pipeline::supported(instance, self);
+        let indexed = programs.needs_indexing();
         let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
             .mesh_shader(true)
-            .task_shader(program.is_some_and(|p| p.program.task.is_some()));
-        if program.is_some() {
+            .task_shader(programs.needs_task());
+        if !programs.is_empty() {
             extensions.push(ext::mesh_shader::NAME.as_ptr());
         }
         let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default()
@@ -608,7 +603,7 @@ impl Adapter {
         if self.visibility.supports_buffer_atomic64() {
             info = info.push_next(&mut atomic64);
         }
-        if program.is_some() {
+        if !programs.is_empty() {
             info = info.push_next(&mut mesh);
         }
         if self.sampled_indexing || indexed {
@@ -679,7 +674,7 @@ impl Adapter {
             let raw = create()?;
             let queue = raw.get_device_queue(self.family, 0);
             let compute = family.map(|f| (raw.get_device_queue(f, 0), [self.family, f]));
-            (raw, queue, compute, program.is_some())
+            (raw, queue, compute, programs)
         };
         if p.feedback == Path::Extension
             && let Ok(mut log) = instance.diagnostics.lock()
@@ -815,7 +810,12 @@ fn compute_subgroups_require_the_whole_profile_in_compute() {
     assert!(!compute_subgroups(&p));
 }
 
-type Opened = (ash::Device, vk::Queue, Option<(vk::Queue, [u32; 2])>, bool);
+type Opened = (
+    ash::Device,
+    vk::Queue,
+    Option<(vk::Queue, [u32; 2])>,
+    crate::mesh::MeshPrograms,
+);
 
 impl VulkanAdapter {
     /// Request a second family before creating resources. A single-family

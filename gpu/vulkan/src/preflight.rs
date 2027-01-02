@@ -58,6 +58,11 @@ struct Checked {
     held: [u64; 2],
 }
 
+pub(super) struct RenderChecks {
+    pub minimums: Minimums,
+    pub mesh: Option<&'static MeshProgram>,
+}
+
 /// The preflight and the installed pipeline share each compute entry's checks.
 pub(super) struct ComputeChecks {
     local_size: [u32; 3],
@@ -111,8 +116,7 @@ pub(super) struct Preflight<'a> {
     dynamic_layouts: BTreeMap<u32, limits::DynamicBuffers>,
     /// This frame's samplers: comparison, and linear filtering at any level.
     samplers: BTreeMap<u32, (bool, bool)>,
-    mesh_pipelines: std::collections::BTreeSet<u32>,
-    minimums: BTreeMap<u32, Minimums>,
+    pipelines: BTreeMap<u32, RenderChecks>,
     compute_checks: BTreeMap<u32, Rc<ComputeChecks>>,
     compute_pipeline: Option<u32>,
     compute_groups: Slots<(u32, u32)>,
@@ -137,8 +141,7 @@ impl<'a> Preflight<'a> {
             caps: device.capabilities(),
             modules: BTreeMap::new(),
             samplers: BTreeMap::new(),
-            mesh_pipelines: Default::default(),
-            minimums: BTreeMap::new(),
+            pipelines: BTreeMap::new(),
             compute_checks: BTreeMap::new(),
             compute_pipeline: None,
             compute_groups: Slots::default(),
@@ -184,15 +187,17 @@ impl<'a> Preflight<'a> {
         })
     }
 
+    fn render_checks(&self, index: u32) -> Option<&RenderChecks> {
+        self.pipelines
+            .get(&index)
+            .or_else(|| match self.live(Kind::RenderPipeline, index) {
+                Some(Object::RenderPipeline(p)) => Some(&p.checks),
+                _ => None,
+            })
+    }
+
     fn pipeline_minimums(&self, index: u32) -> Option<&Minimums> {
-        match (
-            self.minimums.get(&index),
-            self.live(Kind::RenderPipeline, index),
-        ) {
-            (Some(m), _) => Some(m),
-            (None, Some(Object::RenderPipeline(p))) => Some(&p.minimums),
-            _ => None,
-        }
+        self.render_checks(index).map(|checks| &checks.minimums)
     }
 
     fn compute_checks(&self, index: u32) -> Option<&ComputeChecks> {
@@ -378,12 +383,7 @@ impl<'a> Preflight<'a> {
                 for entry in entries {
                     self.writable(entry.kind.storage_format())?;
                 }
-                if self
-                    .cx
-                    .mesh_program()
-                    .and_then(|p| p.storage)
-                    .is_some_and(|s| s.matches(entries))
-                {
+                if self.cx.mesh.storage(entries).is_some() {
                     return Err("Vulkan mesh storage requires fixed bindings; fix: use a static mesh group layout".into());
                 }
                 let counts = limits::DynamicBuffers::count(entries, dynamic);
@@ -425,13 +425,7 @@ impl<'a> Preflight<'a> {
                         BindingResource::Sampler(_) => {}
                     }
                 }
-                if let Some(array) = self
-                    .cx
-                    .mesh_program()
-                    .and_then(|p| p.storage)
-                    .filter(|s| s.matches(layout))
-                    .and_then(|s| s.array)
-                {
+                if let Some(array) = self.cx.mesh.storage(layout).and_then(|(s, _)| s.array) {
                     for window in array.windows {
                         window.resolve(entries)?;
                     }
@@ -459,46 +453,11 @@ impl<'a> Preflight<'a> {
                     total.storage += counts.storage;
                 }
                 total.check(limits)?;
-                if let Some(storage) = self.cx.mesh_program().and_then(|p| p.storage) {
-                    let matches = sets.iter().filter(|s| storage.matches(s)).count();
-                    if matches > 1 {
-                        return Err("ambiguous Vulkan mesh storage layout".into());
-                    }
-                    if matches == 1
-                        && let Some(array) = storage.array
-                    {
-                        let count = sets
-                            .iter()
-                            .flat_map(|s| s.iter())
-                            .filter(|e| cv::binding(e.kind) == vk::DescriptorType::STORAGE_BUFFER)
-                            .count();
-                        if count + array.windows.len()
-                            > limits.max_descriptor_set_storage_buffers as usize
-                        {
-                            return Err("Vulkan mesh storage descriptor limit exceeded".into());
-                        }
-                    }
-                }
+                self.cx.mesh.check_layout(&sets, limits)?;
             }
             CreateRenderPipeline(h, d) => {
-                let minimums = self.pipeline(d, &view)?;
-                if let Some(selection) = self.cx.mesh_selection()
-                    && let Some(shader) = self.shader(d.shader.index)
-                    && let Some(program) = selection.draw(shader.artifact.reflection.key)
-                    && arena(self.frame, d.vertex_entry)? == program.vertex.as_bytes()
-                {
-                    if let Some(storage) = program.storage {
-                        let group = view
-                            .layout(&d.layout)?
-                            .get(storage.group as usize)
-                            .ok_or("missing mesh storage group")?;
-                        if !storage.matches(view.bindings(group)?) {
-                            return Err("Vulkan mesh storage layout mismatch".into());
-                        }
-                    }
-                    self.mesh_pipelines.insert(h.index);
-                }
-                self.minimums.insert(h.index, minimums);
+                let checks = self.pipeline(d, &view)?;
+                self.pipelines.insert(h.index, checks);
             }
             BeginRenderPass(desc) => {
                 let first = desc
@@ -707,16 +666,11 @@ impl<'a> Preflight<'a> {
     /// A mesh pipeline draws only from an indirect buffer that holds its grid.
     #[inline(always)]
     fn mesh_draw(&self, c: &Command) -> Result<(), String> {
-        let Some(program) = self.cx.mesh_program() else {
+        if self.cx.mesh.is_empty() {
             return Ok(());
-        };
+        }
         let index = self.pass.pipeline.expect("validated pipeline");
-        let mesh = if self.minimums.contains_key(&index) {
-            self.mesh_pipelines.contains(&index)
-        } else {
-            matches!(self.live(Kind::RenderPipeline, index), Some(Object::RenderPipeline(p)) if p.mesh)
-        };
-        if mesh {
+        if let Some(program) = self.render_checks(index).and_then(|checks| checks.mesh) {
             let Command::DrawIndirect(h, offset) = c else {
                 return Err("mesh pipeline requires DrawIndirect".into());
             };

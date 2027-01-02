@@ -1,13 +1,16 @@
-//! The presence of the device dispatch
-//! table is the single source of truth for both binning and drawing.
+//! Draws and grid producers use the same set of programs admitted on this device.
 use super::*;
 
-use crate::{MeshProgram, mesh::MeshSelection};
+use crate::{
+    MeshProgram,
+    mesh::{MeshPrograms, MeshSelection},
+};
 use exact_gpu_device::ShaderKey;
 
 impl VulkanAdapter {
     /// Select a native pipeline before opening a presentation or readback device.
-    /// Unsupported adapters retain both portable producer and portable draw.
+    /// Calls accumulate. Each unsupported program keeps its portable draw.
+    /// A shared producer must also support any draws that remain portable.
     ///
     /// # Safety
     /// Register trusted, validated SPIR-V modules with a unique portable
@@ -35,7 +38,8 @@ impl VulkanAdapter {
     /// Replace only the named vertex entry in `draw_key` and, if present,
     /// the grid producer in `compute_key`. Pass the same key for a shared module.
     /// Descriptor layouts are created before pipeline selection and must still
-    /// uniquely identify the storage group.
+    /// uniquely identify the storage group. Registrations may share an identical
+    /// producer replacement and storage mapping, but cannot overlap on a draw.
     ///
     /// # Safety
     /// The contract of [Self::with_mesh_program] applies, except that the entry
@@ -58,7 +62,8 @@ impl VulkanAdapter {
     ) -> std::result::Result<Self, String> {
         Rc::get_mut(&mut self.instance)
             .ok_or("mesh selection requires an unshared adapter")?
-            .program = Some(selection);
+            .programs
+            .register(selection)?;
         Ok(self)
     }
 }
@@ -81,29 +86,21 @@ impl crate::VulkanDevice {
     }
 }
 
-impl crate::VulkanDevice {
-    /// Whether the requested mesh program replaced the portable path.
+impl<M: crate::Mode> crate::GraphicsQueue<M> {
+    /// Whether the device enabled any registered mesh program.
     pub fn mesh_enabled(&self) -> bool {
-        self.cx.mesh_program().is_some()
+        !self.cx.mesh.is_empty()
+    }
+
+    /// Whether this shader and vertex entry will use a native mesh pipeline.
+    pub fn mesh_enabled_for_shader(&self, draw_key: ShaderKey, vertex: &str) -> bool {
+        self.cx.mesh.draw(draw_key, vertex).is_some()
     }
 }
 
-impl Context {
-    pub(crate) fn mesh_selection(&self) -> Option<MeshSelection> {
-        self.mesh_api.as_ref().and(self.instance.program)
-    }
-
-    pub(crate) fn mesh_program(&self) -> Option<&'static MeshProgram> {
-        self.mesh_selection().map(|s| s.program)
-    }
-}
-
-pub(super) fn supported(instance: &Instance, a: &Adapter) -> bool {
-    let Some(MeshSelection { program, .. }) = instance.program else {
-        return false;
-    };
-    if a.profile.api_version < vk::API_VERSION_1_2 {
-        return false;
+pub(super) fn supported(instance: &Instance, a: &Adapter) -> MeshPrograms {
+    if instance.programs.is_empty() || a.profile.api_version < vk::API_VERSION_1_2 {
+        return MeshPrograms::default();
     }
     // SAFETY: this physical device belongs to the instance. Only append
     // extension-specific structures after confirming the extension exists.
@@ -112,13 +109,13 @@ pub(super) fn supported(instance: &Instance, a: &Adapter) -> bool {
             .raw
             .enumerate_device_extension_properties(a.physical)
         else {
-            return false;
+            return MeshPrograms::default();
         };
         if !list
             .iter()
             .any(|e| e.extension_name_as_c_str().ok() == Some(ext::mesh_shader::NAME))
         {
-            return false;
+            return MeshPrograms::default();
         }
         let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
         let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default();
@@ -133,12 +130,14 @@ pub(super) fn supported(instance: &Instance, a: &Adapter) -> bool {
         instance
             .raw
             .get_physical_device_properties2(a.physical, &mut props);
-        program.supported(
-            &a.properties.limits,
-            &limits,
-            &mesh,
-            indexing.shader_storage_buffer_array_non_uniform_indexing != 0,
-        )
+        instance.programs.supported(|program| {
+            program.supported(
+                &a.properties.limits,
+                &limits,
+                &mesh,
+                indexing.shader_storage_buffer_array_non_uniform_indexing != 0,
+            )
+        })
     }
 }
 
@@ -154,9 +153,9 @@ impl Encoder {
 impl Context {
     pub(crate) fn mesh_modules(
         self: &Rc<Self>,
+        program: &'static MeshProgram,
     ) -> std::result::Result<Vec<crate::resources::MeshModule>, String> {
         let mut modules = Vec::new();
-        let program = self.mesh_program().ok_or("missing mesh shaders")?;
         for (stage, bytes) in [
             (
                 vk::ShaderStageFlags::TASK_EXT,

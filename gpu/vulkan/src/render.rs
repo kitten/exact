@@ -139,7 +139,7 @@ pub(super) fn pass(
     let mut buffers = resources::FxSet::default();
     let mut groups = resources::FxMap::default();
     let mut last_group = None;
-    let mut mesh = false;
+    let mut mesh = None;
     let mut end = None;
     for (i, c) in rest.iter().enumerate() {
         let (h, range, stages, flags) = match c {
@@ -148,7 +148,7 @@ pub(super) fn pass(
                 break;
             }
             Command::SetPipeline(h) => {
-                mesh = r.pipeline(h.index).mesh;
+                mesh = r.pipeline(h.index).checks.mesh;
                 continue;
             }
             // An unsized binding reaches the end of the buffer.
@@ -162,17 +162,12 @@ pub(super) fn pass(
                 (h, *o..*o + *s, Stage::INDEX_INPUT, Access::INDEX_READ)
             }
             Command::DrawIndirect(h, o) | Command::DrawIndexedIndirect(h, o) => {
-                let range = match c {
-                    Command::DrawIndirect(..) if mesh => {
-                        let start = *o
-                            + encoder
-                                .cx
-                                .mesh_program()
-                                .expect("mesh pipeline")
-                                .grid_offset;
+                let range = match (c, mesh) {
+                    (Command::DrawIndirect(..), Some(program)) => {
+                        let start = *o + program.grid_offset;
                         start..start + 12
                     }
-                    Command::DrawIndirect(..) => *o..*o + 16,
+                    (Command::DrawIndirect(..), None) => *o..*o + 16,
                     _ => *o..*o + 20,
                 };
                 (
@@ -373,7 +368,7 @@ fn viewport(
 /// What a draw reads of its pipeline.
 #[derive(Clone, Copy)]
 struct Bound {
-    mesh: bool,
+    mesh: Option<&'static MeshProgram>,
     index: u32,
     layout: vk::PipelineLayout,
     groups: u32,
@@ -411,7 +406,7 @@ impl<'a> RenderState<'a> {
                 encoder.bind_pipeline(p.raw.raw);
                 count.pipeline_binds(1);
                 self.pipeline = Some(Bound {
-                    mesh: p.mesh,
+                    mesh: p.checks.mesh,
                     index: h.index,
                     layout: p.layout.raw.raw,
                     groups: p.groups() as u32,
@@ -513,13 +508,8 @@ impl<'a> RenderState<'a> {
                             *max,
                             matches!(c, MultiDrawIndexedIndirectCount(..)),
                         ),
-                    DrawIndirect(h, o) if pipeline.mesh => {
-                        let offset = encoder
-                            .cx
-                            .mesh_program()
-                            .expect("mesh pipeline")
-                            .grid_offset;
-                        encoder.draw_mesh(r.buffer(h.index), *o + offset);
+                    DrawIndirect(h, o) if let Some(program) = pipeline.mesh => {
+                        encoder.draw_mesh(r.buffer(h.index), *o + program.grid_offset);
                     }
                     DrawIndirect(h, o) | DrawIndexedIndirect(h, o) => {
                         encoder.draw_indirect(

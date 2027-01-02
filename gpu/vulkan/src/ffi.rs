@@ -88,7 +88,7 @@ pub(super) type Diagnostics = Mutex<Vec<String>>;
 struct Instance {
     async_compute: bool,
     rate_entry: Option<&'static str>,
-    program: Option<crate::mesh::MeshSelection>,
+    programs: crate::mesh::MeshPrograms,
     #[cfg(feature = "runtime-creation")]
     external: bool,
     api: u32,
@@ -306,7 +306,7 @@ impl Instance {
         let mut instance = Self {
             async_compute: false,
             rate_entry: None,
-            program: None,
+            programs: Default::default(),
             #[cfg(feature = "runtime-creation")]
             external: provider.is_some(),
             api,
@@ -379,7 +379,8 @@ pub(super) struct Context {
     extensions: Extensions,
     counted: Option<khr::draw_indirect_count::Device>,
     pub(crate) rays: bool,
-    pub(crate) mesh_api: Option<ext::mesh_shader::Device>,
+    pub(crate) mesh: crate::mesh::MeshPrograms,
+    mesh_api: Option<ext::mesh_shader::Device>,
     pub profile: Profile,
     rate_2x2: bool,
     pub visibility: crate::VisibilityReduction,
@@ -589,7 +590,9 @@ impl Context {
                 .has(exact_gpu_device::Capability::MultiDrawIndirectCount)
                 .then(|| khr::draw_indirect_count::Device::new(&instance.raw, &raw)),
             rays: a.rays,
-            mesh_api: mesh.then(|| ext::mesh_shader::Device::new(&instance.raw, &raw)),
+            mesh_api: (!mesh.is_empty())
+                .then(|| ext::mesh_shader::Device::new(&instance.raw, &raw)),
+            mesh,
             wsi,
             instance,
             queue,
