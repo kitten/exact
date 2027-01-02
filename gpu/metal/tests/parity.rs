@@ -969,3 +969,184 @@ fn image_atomics_are_refused_before_creating_static_or_dynamic_layouts() {
         }
     }
 }
+
+#[test]
+fn conditional_depth_retries_use_the_current_gpu_word() {
+    use Command::*;
+    use exact_gpu_metal::{IndirectPasses, MetalDevice};
+    let mut f = modes::frame(SampleCount::One, true, false);
+    let first = f
+        .commands
+        .iter()
+        .position(|c| matches!(c, BeginRenderPass(_)))
+        .unwrap();
+    let BeginRenderPass(mut pass) = f.commands[first].clone() else {
+        unreachable!()
+    };
+    f.commands.truncate(first + 1);
+    let buffer = Handle::new(0, 1);
+    let mut append = |bytes: &[u8]| {
+        let offset = f.bytes.len() as u32;
+        f.bytes.extend_from_slice(bytes);
+        ByteRange {
+            offset,
+            length: bytes.len() as u32,
+        }
+    };
+    let shader = Handle::new(1, 1);
+    let layout = Handle::new(1, 1);
+    let group = Handle::new(0, 1);
+    let bindings = Handle::new(0, 1);
+    let compute = Handle::new(0, 1);
+    let source = append(
+        br#"
+        @group(0) @binding(0) var<storage, read_write> args: array<u32>;
+        @compute @workgroup_size(1) fn step() {
+            args[0] = 3u;
+            args[1] = 1u;
+            args[4] = 42u - args[4];
+        }
+    "#,
+    );
+    f.commands.extend([
+        EndRenderPass,
+        CreateBuffer(
+            buffer,
+            BufferDesc {
+                size: 20,
+                usage: BufferUsage::INDIRECT | BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            },
+        ),
+        WriteBuffer {
+            buffer,
+            offset: 16,
+            bytes: append(&42u32.to_le_bytes()),
+        },
+        CreateShaderModule(shader, source, Capabilities::default()),
+        CreateBindGroupLayout(
+            bindings,
+            vec![BindingLayout {
+                binding: 0,
+                visibility: Stages::Compute,
+                kind: BindingKind::StorageReadWrite,
+            }],
+        ),
+        CreateBindGroup(
+            group,
+            bindings,
+            vec![Binding {
+                binding: 0,
+                resource: BindingResource::Buffer(buffer, 0, 20),
+            }],
+        ),
+        CreatePipelineLayout(layout, vec![bindings]),
+        CreateComputePipeline(
+            compute,
+            ComputePipelineDesc {
+                layout,
+                shader,
+                entry: append(b"step"),
+            },
+        ),
+    ]);
+    let step = |pass| {
+        [
+            BeginComputePass(ComputePassDesc {
+                pass,
+                reads: vec![],
+                writes: vec![],
+            }),
+            SetComputePipeline(compute),
+            SetComputeBindGroup(0, group),
+            DispatchWorkgroups(1, 1, 1),
+            EndComputePass,
+        ]
+    };
+    pass.depth.as_mut().unwrap().load = DepthLoad::Load;
+    let mut guards = vec![];
+    // The producer toggles 42 -> 0 -> 42. Running the first retry would
+    // change both the intermediate depth and the next producer's input.
+    for id in [2, 3] {
+        f.commands.extend(step(id + 10));
+        let start = f.commands.len();
+        f.commands.extend(step(id + 20));
+        pass.pass = id;
+        f.commands.extend([
+            BeginRenderPass(pass.clone()),
+            SetPipeline(Handle::new(1, 1)),
+            DrawIndirect(buffer, 0),
+            EndRenderPass,
+        ]);
+        guards.push(IndirectPasses {
+            commands: start..f.commands.len(),
+            buffer,
+            offset: 16,
+        });
+        f.commands.push(ReadTexture {
+            texture: Handle::new(2, 1),
+            into: id.into(),
+        });
+    }
+    let recording = bake(&[f]);
+    let f = &recording.frames[0];
+    let mut device = MetalDevice::new(Capabilities::INDIRECT_FIRST_INSTANCE).unwrap();
+    device.register_shaders(recording.metal_variants).unwrap();
+    device.set_async_compute(Some(|_| true));
+    let id = SubmissionId(1);
+    let mut invalid = guards.clone();
+    invalid[1].commands = invalid[0].commands.clone();
+    assert!(
+        device
+            .submit_with_indirect_passes(id, f, &[], &invalid)
+            .is_err()
+    );
+    let mut clear = f.clone();
+    let BeginRenderPass(p) = &mut clear.commands[guards[0].commands.start + step(0).len()] else {
+        unreachable!()
+    };
+    p.depth.as_mut().unwrap().load = DepthLoad::Clear(Scalar::new(0.));
+    assert!(
+        device
+            .submit_with_indirect_passes(id, &clear, &[], &guards)
+            .is_err()
+    );
+    // A bad second condition must leave even the first prefix unsubmitted.
+    let mut outside = guards.clone();
+    outside[1].offset = 20;
+    device
+        .submit_with_indirect_passes(id, f, &[], &outside)
+        .unwrap();
+    let replies = device.poll();
+    assert!(
+        matches!(&replies[..], [Reply { body: ReplyBody::Refused(r), .. }] if r.reason.contains("condition outside buffer")),
+        "{replies:?}"
+    );
+    assert_eq!(device.commands_in_flight(), 0);
+    #[cfg(debug_assertions)]
+    assert_eq!(device.counters().command_buffers_committed, 0);
+    device
+        .submit_with_indirect_passes(SubmissionId(2), f, &[], &guards)
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut reads = vec![];
+    while reads.len() < 2 {
+        for r in device.poll() {
+            match r.body {
+                ReplyBody::Readback { id, bytes, .. } => reads.push((id, bytes)),
+                ReplyBody::PassTime { .. } | ReplyBody::Committed | ReplyBody::PipelineReady(_) => {
+                }
+                _ => panic!("{r:?}"),
+            }
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(reads[0], (2, 0f32.to_le_bytes().repeat(64)));
+    assert_eq!(reads[1], (3, 0.75f32.to_le_bytes().repeat(64)));
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        device.counters().command_buffers_committed,
+        4,
+        "two prefixes, one retry, one suffix"
+    );
+}

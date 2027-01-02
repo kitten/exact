@@ -5,12 +5,22 @@ pub(super) const MAX_TIMESTAMP_PASSES: usize = 2048;
 
 pub(super) struct Submission {
     buffer: Obj<dyn MTLCounterSampleBuffer>,
-    passes: Vec<(u32, usize)>,
+    passes: Vec<(u32, usize, bool)>,
     followers: Vec<u32>,
     overflow: Vec<u32>,
 }
 
 impl Submission {
+    pub(super) fn len(&self) -> usize {
+        self.passes.len()
+    }
+
+    pub(super) fn skip(&mut self, slots: std::ops::Range<usize>) {
+        for (_, _, skipped) in &mut self.passes[slots] {
+            *skipped = true;
+        }
+    }
+
     pub(super) fn attach_pass(
         &mut self,
         pass: u32,
@@ -29,7 +39,7 @@ impl Submission {
             self.overflow.extend_from_slice(followers);
             return None;
         }
-        self.passes.push((pass, followers.len()));
+        self.passes.push((pass, followers.len(), false));
         self.followers.extend_from_slice(followers);
         Some((&*self.buffer, slot * 2, slot * 2 + 1))
     }
@@ -89,13 +99,19 @@ impl Timestamps {
         let now = ffi::sample_timestamps(raw);
         ffi::with_resolved_timestamps(&sub.buffer, sub.passes.len() * 2, |bytes| {
             let mut followers = sub.followers.as_slice();
-            for (slot, &(pass, count)) in sub.passes.iter().enumerate() {
-                let nanos = bytes.and_then(|raw| {
-                    let at = slot * 16;
-                    let start = u64::from_ne_bytes(raw[at..at + 8].try_into().expect("8 bytes"));
-                    let end = u64::from_ne_bytes(raw[at + 8..at + 16].try_into().expect("8 bytes"));
-                    convert_ticks(start, end, self.base, now)
-                });
+            for (slot, &(pass, count, skipped)) in sub.passes.iter().enumerate() {
+                let nanos = if skipped {
+                    Some(0)
+                } else {
+                    bytes.and_then(|raw| {
+                        let at = slot * 16;
+                        let start =
+                            u64::from_ne_bytes(raw[at..at + 8].try_into().expect("8 bytes"));
+                        let end =
+                            u64::from_ne_bytes(raw[at + 8..at + 16].try_into().expect("8 bytes"));
+                        convert_ticks(start, end, self.base, now)
+                    })
+                };
                 let (group, rest) = followers.split_at(count);
                 emit_interval(pass, group, nanos, &mut emit);
                 followers = rest;

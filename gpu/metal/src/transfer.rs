@@ -187,6 +187,7 @@ pub(super) struct Transfers {
     pub indexed_indirect_draws: u32,
     pub clamp_dispatches: u32,
     pub auxiliary: Option<Obj<dyn MTLCommandBuffer>>,
+    pub prefixes: Vec<Obj<dyn MTLCommandBuffer>>,
     pub chunks: Vec<Chunk>,
     cursor: usize,
     borrowed_chunk: usize,
@@ -294,6 +295,7 @@ impl Transfers {
         #[cfg(test)]
         self.creation_clears.clear();
         self.auxiliary = None;
+        self.prefixes.clear();
         self.auxiliary_passes = 0;
         self.indexed_indirect_draws = 0;
         self.clamp_dispatches = 0;
@@ -365,6 +367,7 @@ impl Transfers {
         scope: &ffi::EncoderScope<'_>,
         frame: &Frame,
         placement: Option<&PlacementPlan>,
+        part: conditional::Part<'_>,
     ) -> Result<(), String> {
         #[cfg(debug_assertions)]
         let initial_encoders = device.count.encoders_opened;
@@ -392,7 +395,7 @@ impl Transfers {
         let mut picture = None;
         // Remaining command count at each join, independent of encoder batching.
         let mut pending: Vec<(usize, Obj<dyn MTLEvent>)> = Vec::new();
-        let mut iter = frame.commands.iter();
+        let mut iter = part.commands.iter();
         while let Some(c) = iter.next() {
             let r = Resources {
                 live: &device.resources,
@@ -543,6 +546,10 @@ impl Transfers {
                         .and_then(|sub| sub.attach_pass(pass.pass));
                     let following = &iter.as_slice()[end + 1..];
                     let auxiliary = device.auxiliary_queue.as_ref().and_then(|queue| {
+                        // A skipped buffer cannot signal an auxiliary queue.
+                        if part.conditional {
+                            return None;
+                        }
                         let select = device.async_compute.as_ref()?;
                         if !planner::eligible(pass.pass, commands, &r, select) {
                             return None;

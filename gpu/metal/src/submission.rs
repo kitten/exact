@@ -44,7 +44,11 @@ fn overlap(first: f64, last: f64, previous: Option<f64>) -> u64 {
 
 impl InFlight {
     fn buffers(&self) -> impl Iterator<Item = &Obj<dyn MTLCommandBuffer>> {
-        self.transfers.auxiliary.iter().chain([&self.cmd])
+        self.transfers
+            .prefixes
+            .iter()
+            .chain(&self.transfers.auxiliary)
+            .chain([&self.cmd])
     }
 
     pub(super) fn failed(&self) -> Option<&Obj<dyn MTLCommandBuffer>> {

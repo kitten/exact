@@ -17,6 +17,8 @@ macro_rules! is_seeded {
 mod archive;
 mod atlas;
 mod compute;
+mod conditional;
+pub use conditional::IndirectPasses;
 mod feedback;
 mod ffi;
 pub use ffi::{LayerMemory, raise_frame_thread};
@@ -152,6 +154,7 @@ type CheckedFrame = (
 
 #[derive(Clone, Debug, Default)]
 struct FrameScan {
+    conditions: Vec<IndirectPasses>,
     has_create: bool,
     has_gpu_work: bool,
     has_pipeline: bool,
@@ -1099,16 +1102,6 @@ impl MetalDevice {
                 .serial
                 .checked_add(1)
                 .ok_or_else(|| fail("completion serial exhausted".into()))?;
-            let cmd = self
-                .queue
-                .commandBuffer()
-                .ok_or_else(|| fail("Metal command buffer allocation failed".into()))?;
-            self.count.command_buffers_created(1);
-            // Automatic hazard tracking does not cover sparse mapping changes. A frame
-            // between this one and the change does not hold this one back either.
-            if let Some(update) = self.flight.iter().rev().find(|f| f.atlas) {
-                cmd.encodeWaitForEvent_value(ProtocolObject::from_ref(&*self.event), update.serial);
-            }
             let mut transfers = self.transfers_pool.pop().unwrap_or_default();
             let pass_total = scan.pass_count + scan.extra_passes.len();
             if pass_total > 0
@@ -1116,25 +1109,24 @@ impl MetalDevice {
             {
                 transfers.timestamps = Some(ts.begin(&self.raw, pass_total).map_err(fail)?);
             }
-            transfers
-                .encode(
-                    self,
+            let saved = (!scan.conditions.is_empty()).then(|| self.discarded.clone());
+            let encoded = self
+                .encode_submission(
+                    &mut transfers,
                     &staged,
-                    &ffi::EncoderScope { cmd: &cmd, cleanup },
+                    cleanup,
                     frame,
                     placement,
+                    &scan.conditions,
                 )
-                .map_err(fail)?;
-            cmd.encodeSignalEvent_value(ProtocolObject::from_ref(&*self.event), serial);
-            self.count.events_signaled(1);
-            // No auxiliary submission can escape a failed frame encode.
-            if let Some(auxiliary) = &transfers.auxiliary {
-                auxiliary.commit();
-                self.count.command_buffers_committed(1);
-            }
-            cmd.commit();
+                .map_err(|reason| {
+                    if let Some(saved) = saved {
+                        self.discarded = saved;
+                    }
+                    fail(reason)
+                })?;
+            let cmd = self.commit_submission(&mut transfers, encoded, serial);
             ticket = transfers.ticket.take();
-            self.count.command_buffers_committed(1);
             for (id, snapshot) in transfers.snapshots.drain(..) {
                 self.layers.get_mut(&id).expect("attached surface").snapshot = Some(snapshot);
             }
